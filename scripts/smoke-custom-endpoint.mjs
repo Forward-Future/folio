@@ -22,7 +22,7 @@ export async function checkCustomEndpoint(app, page) {
       res.writeHead(200, { "content-type": "text/event-stream" });
       if (hold) { res.on("close", () => { cancelled = true; }); return res.write(": waiting\n\n"); }
       res.end('data: {"choices":[{"delta":{"content":"The ferry leaves at dawn "}}]}\n\n'
-        + 'data: {"choices":[{"delta":{"content":"(p. 2)."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+        + 'data: {"choices":[{"delta":{"content":"[S1]."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
     });
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -77,11 +77,11 @@ export async function checkCustomEndpoint(app, page) {
     await panel.getByText(`Sent to ${host}`).waitFor();
     await panel.getByRole("textbox").fill("When does the ferry leave?");
     await panel.getByRole("button", { name: "Send", exact: true }).click();
-    await panel.getByRole("button", { name: "(p. 2)" }).click();
+    await panel.getByRole("button", { name: "[S1 · p. 2]" }).click();
     await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "2");
     assert.equal(lastChat.model, "harbor-large");
     assert.equal(lastChat.stream, true);
-    assert.match(JSON.parse(lastChat.messages[1].content).document.text, /\[Page 2\]/);
+    assert.equal(JSON.parse(lastChat.messages[1].content).document.evidence[0].page, 2);
     assert.ok(served.every(s => s.auth === "Bearer fixture-only-endpoint-key"));
     // Stop ends the request at the server.
     hold = true;
