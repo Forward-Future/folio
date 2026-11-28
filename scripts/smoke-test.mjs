@@ -69,6 +69,8 @@ async function checkStaysHidden() {
 }
 try {
   const page = readerPage(await app.firstWindow());
+  // Keep desktop checks independent of the host display; the narrow layout is tested separately below.
+  await page.window.setViewportSize({ width: 1360, height: 900 });
   assert.ok(await app.evaluate(({ app }) => app.commandLine.hasSwitch("mute-audio")));
   page.on("pageerror", (error) => {
     console.error(error.stack ?? String(error));
@@ -115,11 +117,11 @@ try {
   // The list of matching pages quotes each page's first match. The words it marks are the ones searched for,
   // also when the match sits many lines down the page. (Text with ligatures is checked at the end.)
   await page.getByRole("button", { name: /^Search/ }).click();
-  await page.getByLabel("Find in document").fill("highlight");
+  await page.getByRole("textbox", { name: "Find in document", exact: true }).fill("highlight");
   const quoted = page.locator(".search-result-list mark");
   await quoted.nth(2).waitFor();
   assert.deepEqual((await quoted.allTextContents()).map((text) => text.toLowerCase()), ["highlight", "highlight", "highlight"]);
-  await page.getByLabel("Find in document").press("Escape");
+  await page.getByRole("textbox", { name: "Find in document", exact: true }).press("Escape");
   console.log("ok  search results mark the words that were searched for");
 
   // A dialog keeps the keyboard: the reader's one-key shortcuts don't act on the document behind it.
@@ -163,6 +165,9 @@ try {
   const sidebarWasOpen = await sidebarToggle.getAttribute("aria-pressed") === "true";
   if (!sidebarWasOpen) await sidebarToggle.click();
   await page.getByRole("tab", { name: "Pages" }).click();
+  // Earlier search checks may leave another page active; bookmarking must keep page 1 selected.
+  await page.getByRole("button", { name: "Page 1", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('input[aria-label="Page number"]').value === "1");
   const bookmark = page.getByRole("button", { name: "Bookmark page 2", exact: true });
   await bookmark.click();
   assert.equal(await bookmark.getAttribute("aria-pressed"), "true");
@@ -1273,7 +1278,7 @@ try {
   await page.window.waitForFunction(() => document.title.startsWith("Ligatures.pdf"));
   await page.locator(".textLayer span:not(.markedContent)").first().waitFor();
   await page.getByRole("button", { name: /^Search/ }).click();
-  await page.getByLabel("Find in document").fill("zebra");
+  await page.getByRole("textbox", { name: "Find in document", exact: true }).fill("zebra");
   await quoted.first().waitFor();
   assert.deepEqual(await quoted.allTextContents(), ["zebra"]);
   console.log("ok  search results mark the right words in text with ligatures");

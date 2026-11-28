@@ -130,6 +130,7 @@ const SHORTCUTS: [string, string][] = [
   ["Write a note on the selection", "N"],
   ["Remove a clicked highlight", "Delete"],
   ["Find", "Ctrl F"],
+  ["Semantic search", "Ctrl Shift F"],
   ["Save / download", "Ctrl S"],
   ["Print", "Ctrl P"],
   ["Zoom in / out", "Ctrl + / −"],

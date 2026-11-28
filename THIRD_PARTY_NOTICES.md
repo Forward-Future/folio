@@ -27,6 +27,9 @@ they cover, and Electron's and Chromium's licenses are in the app's installation
 | [Electron](https://www.electronjs.org) | MIT | GitHub Inc., OpenJS Foundation and contributors |
 | Chromium (bundled with Electron) | BSD-3-Clause and others | The Chromium Authors |
 | [electron-updater](https://github.com/electron-userland/electron-builder) and its dependencies | MIT, ISC, BlueOak-1.0.0, Python-2.0 | electron-builder contributors and others |
+| [Transformers.js](https://github.com/huggingface/transformers.js) and ONNX Runtime (optional local inference) | Apache-2.0, MIT | Hugging Face and Microsoft |
+| [sharp](https://sharp.pixelplumbing.com) and its dynamically linked libvips distribution | Apache-2.0, LGPL-3.0-or-later and the dependency licenses listed in the bundled `@img/sharp-libvips-*/README.md` | sharp and libvips contributors |
+| [sqlite-vec](https://github.com/asg017/sqlite-vec) (local vector retrieval) | MIT, Apache-2.0 | Alex Garcia |
 | [mammoth](https://github.com/mwilliamson/mammoth.js) (Word document conversion) and its dependencies | BSD-2-Clause, MIT, ISC, Zlib, Python-2.0; JSZip under MIT (of MIT OR GPL-3.0-or-later) | Michael Williamson and others |
 
 The sample document (`public/sample.pdf`) was written for Folio and is covered by Folio's MIT License.
@@ -78,3 +81,18 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Downloaded embedding models
+
+Models are optional downloads, not bundled weights. The pinned model registry lists
+source revisions, file digests and licenses. BGE Small EN v1.5 is MIT licensed;
+all-MiniLM-L6-v2 is Apache-2.0 licensed. EmbeddingGemma uses the Gemma terms (explicit acceptance is required before download);
+Qwen3 uses Apache-2.0. No ReadAny source
+code is included. Backend dependency license texts ship inside their packages.
+
+Native inference/vector license texts are also in `licenses/backend/`. Libvips
+and its dependencies are dynamically linked and unpacked beside the application,
+so these libraries can be replaced. Corresponding source and build configuration:
+https://github.com/lovell/sharp-libvips (distribution 1.3.4; bundled versions are
+listed in each platform package’s `versions.json`). LGPL and GPL license texts
+for these library terms are included; Folio’s own code remains MIT.

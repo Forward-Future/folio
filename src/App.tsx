@@ -18,6 +18,7 @@ import { readSetting, writeSetting } from "./preferences";
 import { DocumentTabBar } from "./DocumentTabBar";
 import { trackTitlebar } from "./titlebar";
 import type { DocumentTabs, OpenSource } from "./documentTabs";
+import { AdvancedSearch } from "./AdvancedSearch";
 import { SearchResults } from "./SearchResults";
 import { Icon, type IconName } from "./icons";
 import { Welcome } from "./Welcome";
@@ -213,6 +214,9 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const [rotation, setRotation] = useState(0);
   const [sidebar, setSidebar] = useState(() => readSetting("folio:sidebar") !== "0" && window.innerWidth > 760);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [advancedSearch, setAdvancedSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState<{ text: string } | null>(null);
+  const [semanticQuery, setSemanticQuery] = useState<{ text: string } | null>(null);
   const [find, setFind] = useState<FindResult>({ current: 0, total: 0, state: null });
   const [theme, setTheme] = useState(document.documentElement.dataset.theme || "light");
   const [spread, setSpread] = useState(() => readSetting("folio:spread") === "1");
@@ -273,7 +277,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const [printCopy, setPrintCopy] = useState<{ pdf: PDFDocumentProxy; bytes: Uint8Array; page: number; name: string } | null>(null);
   const preparingPrint = useRef(false);
   useEffect(() => () => { if (printCopy) void printCopy.pdf.loadingTask.destroy(); }, [printCopy]);
-  const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | "url" | "settings" | "ai-settings" | "changelog" | "upgrade" | null>(
+  const [dialog, setDialog] = useState<"info" | "shortcuts" | "about" | "url" | "settings" | "ai-settings" | "semantic-settings" | "changelog" | "upgrade" | null>(
     upgradeNotes.length ? "upgrade" : null);
   // A pasted or dropped link waits in Open from URL, so the user sees where it goes before Folio contacts it.
   const [linkDraft, setLinkDraft] = useState("");
@@ -581,6 +585,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         setTool("select");
         setPending(null);
         setSearchOpen(false);
+        setAdvancedSearch(false);
         setFind({ current: 0, total: 0, state: null });
         document.title = `${name} — Folio`;
 
@@ -960,7 +965,9 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
 
   const askAbout = (text: string, pageNumber: number) => {
     setAiContext({ text, page: pageNumber });
+    closeSearch();
     setAiOpen(true);
+    setAdvancedSearch(false);
     setHistoryOpen(false);
     document.getSelection()?.removeAllRanges();
   };
@@ -980,7 +987,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     };
     let timer = window.setTimeout(refit, 280);
     return () => window.clearTimeout(timer);
-  }, [aiOpen, sidebar, sidebarTab, focus]);
+  }, [aiOpen, advancedSearch, searchOpen, historyOpen, sidebar, sidebarTab, focus]);
   useEffect(() => {
     const stage = container?.parentElement;
     if (!stage) return;
@@ -1323,10 +1330,12 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")) {
         e.preventDefault();
         busRef.current?.dispatch("editingaction", { source: null, name: e.shiftKey || e.key.toLowerCase() === "y" ? "redo" : "undo" });
-      } else if (mod && e.key.toLowerCase() === "f") {
+      } else if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
-        setSearchOpen(true);
-        requestAnimationFrame(() => document.getElementById("folio-search")?.focus());
+        if (window.folioDesktop?.retrieval) openSemanticSearch(true);
+      } else if (mod && !e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        openFind(true);
       } else if (mod && e.key.toLowerCase() === "s") {
         e.preventDefault();
         download();
@@ -1359,7 +1368,8 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       } else if (e.key === "Escape") {
         if (highlightMenu) setHighlightMenu(null);
         else if (noteBox) setNoteBox(null);
-        else if (searchOpen) setSearchOpen(false);
+        else if (searchOpen) closeSearch();
+        else if (advancedSearch) setAdvancedSearch(false);
         else if (contentRef.current?.deselect()) return;
         else if (Number(viewerRef.current?.annotationEditorMode) === AnnotationEditorType.STAMP) {
           viewerRef.current!.annotationEditorMode = { mode: AnnotationEditorType.NONE };
@@ -1481,6 +1491,30 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     busRef.current!.dispatch("findbarclose", { source: null });
   };
 
+  const openFind = (useSelection = false) => {
+    const selected = useSelection ? window.getSelection()?.toString().trim() : "";
+    if (selected) setSearchQuery({ text: selected });
+    else if (!searchOpen) setSearchQuery(null);
+    setAdvancedSearch(false);
+    setAiOpen(false);
+    setHistoryOpen(false);
+    if (focus) void toggleFocus();
+    setSearchOpen(true);
+    requestAnimationFrame(() => document.getElementById("folio-search")?.focus());
+  };
+
+  const openSemanticSearch = (useSelection = false) => {
+    const selected = useSelection ? window.getSelection()?.toString().trim() : "";
+    if (selected) setSemanticQuery({ text: selected.slice(0, 4096) });
+    else if (!advancedSearch) setSemanticQuery(null);
+    closeSearch();
+    setAiOpen(false);
+    setHistoryOpen(false);
+    if (focus) void toggleFocus();
+    setAdvancedSearch(true);
+    requestAnimationFrame(() => document.getElementById("folio-semantic-search")?.focus());
+  };
+
   return (
     <div
       className="app"
@@ -1545,8 +1579,12 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         <div className="topbar-right">
           {doc && (
             <>
-              <IconButton icon="sparkle" label="Ask AI" active={aiOpen} onClick={() => { setHistoryOpen(false); setAiOpen(!aiOpen); }} />
-              <IconButton icon="search" label={keys("Search (Ctrl+F)")} active={searchOpen} onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))} />
+              <IconButton icon="sparkle" label="Ask AI" active={aiOpen} onClick={() => { closeSearch(); setHistoryOpen(false); setAdvancedSearch(false); setAiOpen(!aiOpen); }} />
+              {window.folioDesktop?.retrieval && <IconButton icon="semanticSearch" label={keys("Semantic search (Ctrl+Shift+F)")} active={advancedSearch}
+                onClick={() => advancedSearch ? setAdvancedSearch(false) : openSemanticSearch()} />}
+              <IconButton icon="search" label={keys("Search (Ctrl+F)")} active={searchOpen} onClick={() => {
+                if (searchOpen) closeSearch(); else openFind();
+              }} />
             </>
           )}
           <MoreMenu
@@ -1560,7 +1598,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
                     { kind: "action", icon: "close", label: "Close document", shortcut: keys("Ctrl W"), onSelect: () => void tabs.close(tabKey) },
                     { kind: "divider" },
                     { kind: "action", icon: "download", label: "Save a copy", shortcut: keys("Ctrl S"), onSelect: download },
-                    { kind: "action", icon: "history", label: "Version history", onSelect: () => { setAiOpen(false); setHistoryOpen(true); } },
+                    { kind: "action", icon: "history", label: "Version history", onSelect: () => { closeSearch(); setAiOpen(false); setAdvancedSearch(false); setHistoryOpen(true); } },
                     { kind: "action", icon: "print", label: "Print", shortcut: keys("Ctrl P"), onSelect: print },
                     { kind: "action", icon: "info", label: "Document info", onSelect: () => setDialog("info") },
                     { kind: "action", icon: "search", label: "Recognize text", onSelect: () => pageOcrRef.current?.retry() },
@@ -1634,12 +1672,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
             }} apply={async (bytes, change) => docRef.current === doc && !!await openBytes(doc.name, bytes, undefined, opening.current!.signal, undefined, { doc, change })} />}
           {doc && <div className="page-text-status" role="status">{textStatus}{textStatus?.startsWith("Text unavailable") && <button onClick={() => pageOcrRef.current?.retry()}>Try again</button>}</div>}
 
-          {doc && searchOpen && (
-            <>
-              <SearchBar result={find} recognizing={ocrPhase === "running"} onFind={runFind} onClose={closeSearch} />
-              <SearchResults pdf={doc.pdf} controller={findRef.current!} bus={busRef.current!} onSelect={goTo} />
-            </>
-          )}
+
 
           {doc && !contentEditing && PALETTE[tool] && (
             <div className="color-pill" role="toolbar" aria-label="Annotation options">
@@ -1780,6 +1813,9 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
           )}
         </main>
 
+        {doc && searchOpen && !focus && <SearchBar result={find} recognizing={ocrPhase === "running"} queryRequest={searchQuery} onFind={runFind} onClose={closeSearch}>
+          <SearchResults pdf={doc.pdf} controller={findRef.current!} bus={busRef.current!} onSelect={goTo} />
+        </SearchBar>}
         {doc && historyOpen && !focus && <VersionHistoryPanel key={doc.sourceId ?? doc.id} id={doc.sourceId ?? doc.id}
           allowed={doc.historyAllowed} active={active}
           pending={changesForCopy(doc, dirty || markup.marks.some(mark => !keptOrganized || keptOrganized.has(mark.page)), organized)}
@@ -1787,6 +1823,14 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
           onOpen={(v, blob) => tabs.open([{ kind: "blob", name: v.name, blob }])}
           onDownload={(v, blob) => saveBlob(blob, v.name.replace(/\.pdf$/i, "") + ` (v${v.number}).pdf`)}
           onClose={() => setHistoryOpen(false)} />}
+        {doc && advancedSearch && window.folioDesktop?.retrieval && !focus && <AdvancedSearch key={doc.id}
+          documentId={doc.id} name={doc.name} pdf={doc.pdf} protectedDocument={!!doc.password} queryRequest={semanticQuery}
+          onClose={() => setAdvancedSearch(false)} onSettings={() => setDialog("semantic-settings")}
+          onSelect={result => {
+            goTo(result.page);
+            const phrase = result.text.split("\n")[0].trim().slice(0, 100);
+            if (phrase) runFind(phrase, {});
+          }} />}
         {doc && aiOpen && !focus && (
           <AiPanel
             key={`${doc.sourceId ?? doc.id}:${doc.password ? 0 : chatGeneration}`}
@@ -1831,7 +1875,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         onPrint={() => { printPdfBytes(printCopy.bytes); setPrintCopy(null); }} onClose={() => setPrintCopy(null)} />}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
       {dialog === "about" && <AboutDialog onClose={() => setDialog(null)} />}
-      {(dialog === "settings" || dialog === "ai-settings") && <SettingsDialog initialSection={dialog === "ai-settings" ? "Ask AI" : "General"}
+      {(dialog === "settings" || dialog === "ai-settings" || dialog === "semantic-settings") && <SettingsDialog initialSection={dialog === "ai-settings" ? "Ask AI" : dialog === "semantic-settings" ? "Semantic Search" : "General"}
         theme={theme} onTheme={setThemeTo} night={night} onNight={setNightTo}
         scanLanguages={scanLanguages} onScanLanguages={next => {
           setScanLanguages(next);

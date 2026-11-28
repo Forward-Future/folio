@@ -75,7 +75,7 @@ try {
 
   await theme("dark");
   await page.keyboard.press("ControlOrMeta+f");
-  await page.getByLabel("Find in document").fill("lighthouse");
+  await page.getByRole("textbox", { name: "Find in document", exact: true }).fill("lighthouse");
   await page.keyboard.press("Enter");
   await shot("search");
 } finally {

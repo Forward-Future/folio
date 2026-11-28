@@ -85,7 +85,7 @@ describe("SearchResults", () => {
     const { pdf } = makePdf({});
     await mount(pdf, { pageMatches: [], pageMatchesLength: [] });
     await settle();
-    expect(container.textContent).toContain("Search above to see matching pages");
+    expect(container.textContent).toContain("Search below to see matching pages");
     expect(heading()).toBe("Matching pages 0");
     expect(rows()).toHaveLength(0);
   });
@@ -201,7 +201,7 @@ describe("SearchResults", () => {
     await act(async () => { bus.emit("find"); });
     expect(rows()).toHaveLength(0);
     expect(heading()).toBe("Matching pages 0");
-    expect(container.textContent).toContain("Search above");
+    expect(container.textContent).toContain("Search below");
   });
 
   it("shows the first 100 matching pages and says so", async () => {

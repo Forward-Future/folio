@@ -597,6 +597,7 @@ if (!app.requestSingleInstanceLock()) {
 
     ai.register(handle, (channel, payload) => win?.webContents.send(channel, payload), { confirmLocal: (url, addresses) => confirmLocalAddress(url, addresses) });
     registerPrinting(handle, () => win);
+    require("./retrieval.cjs").register(handle);
 
     handle("folio:ready", () => {
       rendererReady = true;

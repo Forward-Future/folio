@@ -40,6 +40,7 @@ interface FolioDesktop {
   getAutoUpdateEnabled(): Promise<boolean>;
   setAutoUpdateEnabled(enabled: boolean): Promise<boolean>;
   ai: FolioAi;
+  retrieval: import("./retrieval").RetrievalBridge;
 }
 
 interface AgyStatus {

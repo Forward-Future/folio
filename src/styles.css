@@ -650,8 +650,7 @@ kbd {
 
 /* ── Floating pills ─────────────────────────────────────────────────── */
 .pill,
-.color-pill,
-.searchbar {
+.color-pill {
   position: absolute;
   display: flex;
   align-items: center;
@@ -861,18 +860,11 @@ kbd {
 }
 
 .search-results {
-  position: absolute;
-  z-index: 9;
-  top: 66px;
-  right: 18px;
-  width: min(390px, calc(100% - 36px));
-  max-height: calc(100% - 170px);
-  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  background: var(--surface);
-  box-shadow: var(--shadow-md);
 }
 .search-results h3 { margin: 0 0 12px; font-size: 13px; }
 .search-results h3 span { color: var(--text-3); margin-left: 8px; }
@@ -887,30 +879,19 @@ kbd {
 .about-update { padding: 0 24px 24px; }
 .installation-path { overflow-wrap: anywhere; }
 
-.searchbar {
-  top: 14px;
-  right: 18px;
-  padding: 5px 5px 5px 12px;
-  border-radius: 13px;
-  gap: 4px;
-  color: var(--text-3);
-  animation: drop-right 0.25s var(--ease);
-}
-@keyframes drop-right {
-  from {
-    opacity: 0;
-    transform: translateY(-6px);
-  }
-}
+.find-foot { flex: none; border-top: 1px solid var(--line); }
+.find-controls { display: flex; align-items: center; gap: 4px; }
+.find-controls .search-status { flex: 1; text-align: left; }
 .searchbar input {
-  width: 200px;
-  height: 30px;
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  height: 40px;
   border: 0;
   outline: none;
   background: transparent;
-  font: 14px var(--font);
+  font: 13.5px var(--font);
   color: var(--text);
-  padding: 0 4px;
 }
 .searchbar input::placeholder {
   color: var(--text-3);
@@ -1665,15 +1646,6 @@ body:has(.signature-field-picker) .signature-suggestion { display: none; }
   .dropzone kbd {
     display: none;
   }
-  .searchbar {
-    left: 10px;
-    right: 10px;
-  }
-  .searchbar input {
-    width: auto;
-    flex: 1;
-    min-width: 0;
-  }
 }
 
 .folio-content-layer { position: absolute; inset: 0; z-index: 5; overflow: clip; pointer-events: auto; }
@@ -1734,3 +1706,16 @@ body:has(.signature-field-picker) .signature-suggestion { display: none; }
 .image-corner.nw, .image-corner.se { cursor: nwse-resize; }
 .image-corner.ne, .image-corner.sw { cursor: nesw-resize; }
 .folio-place-actions { position: absolute; z-index: 11; left: 50%; bottom: 76px; transform: translateX(-50%); display: flex; gap: 6px; padding: 5px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow-sm); }
+
+.semantic-options label, .embedding-models > label { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 12px; }
+.semantic-options select, .embedding-models select { min-width: 0; max-width: 100%; padding: 5px; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; }
+.semantic-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px; }
+.semantic-index-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.semantic-foot { flex: none; border-top: 1px solid var(--line); }
+.semantic-foot .composer input { flex: 1; min-width: 0; width: 0; height: 40px; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: 13.5px; }
+.semantic-meta { min-height: 16px; font-size: 11.5px; color: var(--text-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.semantic-results button { flex: none; }
+.embedding-model { margin: 16px 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.embedding-model p { color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.embedding-model progress { display: block; width: 100%; margin: 8px 0; }
+.embedding-actions { display: flex; gap: 8px; margin-top: 8px; }

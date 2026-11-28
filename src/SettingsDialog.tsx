@@ -2,6 +2,7 @@ import { clearRecognizedText } from "./recent";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Modal } from "./Dialogs";
 import { AGY_URL, CLAUDE_CODE_URL, PROVIDERS, savedGeminiMode, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL, type AiProvider } from "./ai";
+import { EmbeddingModels } from "./EmbeddingModels";
 import { OpenRouterSettings } from "./OpenRouterSettings";
 import { GeminiSettings } from "./GeminiSettings";
 import { CustomEndpointSettings } from "./CustomEndpointSettings";
@@ -14,7 +15,7 @@ import { clearStoredData, countStoredData, onStoredDataCleared, type StoredCateg
 
 /** One place for every Folio preference. */
 interface Props {
-  initialSection?: "General" | "Ask AI";
+  initialSection?: "General" | "Ask AI" | "Semantic Search";
   theme: string;
   onTheme: (theme: "light" | "dark") => void;
   night: boolean;
@@ -156,7 +157,7 @@ export function SettingsDialog({ initialSection = "General", theme, onTheme, nig
   const ai = desktop?.ai;
   const [error, setError] = useState<string | null>(null);
   const [ocrCleared, setOcrCleared] = useState(false);
-  const [section, setSection] = useState<"General" | "Ask AI" | "Storage">(initialSection);
+  const [section, setSection] = useState<"General" | "Ask AI" | "Semantic Search" | "Storage">(initialSection);
 
   // Updates
   const [info, setInfo] = useState<Awaited<ReturnType<FolioDesktop["getAppInfo"]>> | null>(null);
@@ -195,7 +196,7 @@ export function SettingsDialog({ initialSection = "General", theme, onTheme, nig
     <Modal title="Settings" onClose={onClose}>
       <div className="settings">
         <nav className="settings-nav" aria-label="Settings sections">
-          {(["General", "Ask AI", "Storage"] as const).filter(name => name !== "Ask AI" || ai).map(name =>
+          {(["General", "Ask AI", "Semantic Search", "Storage"] as const).filter(name => name !== "Ask AI" || ai).map(name =>
             <button key={name} type="button" aria-current={section === name ? "page" : undefined}
               onClick={() => { setSection(name); setError(null); }}>{name}</button>)}
         </nav>
@@ -280,6 +281,8 @@ export function SettingsDialog({ initialSection = "General", theme, onTheme, nig
               onStatus={custom => setAiStatus({ ...aiStatus, custom })} /> : <p className="settings-hint">Checking connection…</p>)}
           </section>
         )}
+
+        {section === "Semantic Search" && <EmbeddingModels />}
 
         {section === "Storage" && <><StoredData /><Section title="Recognized text">
           <Row label="Saved recognized text" hint={ocrCleared ? "Saved recognized text has been removed." : "Recognized text is stored on this device so you can search it later."}>

@@ -7,6 +7,7 @@ const paths = {
   lock: <><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" /></>,
   sidebar: <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16" /></>,
   search: <><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></>,
+  semanticSearch: <><circle cx="10" cy="12" r="6" /><path d="m14.5 16.5 5 5M17 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" /></>,
   plus: <path d="M12 5v14M5 12h14" />,
   minus: <path d="M5 12h14" />,
   chevronUp: <path d="m6 15 6-6 6 6" />,

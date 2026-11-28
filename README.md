@@ -372,3 +372,13 @@ privately, see [SECURITY.md](SECURITY.md).
 
 [MIT](LICENSE). Folio includes third-party software under its own licenses; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+### Local semantic search (source build)
+
+The Semantic search toolbar icon (Ctrl+Shift+F) opens a dedicated sidebar for
+local Exact, Semantic and Hybrid passage search.
+Install an optional embedding model in Settings → Semantic Search, then index
+the PDF. Indexes persist independently of annotations and reuse shared text when
+models change. No model or inference service is needed for normal reading/find.
+See [architecture and limitations](docs/semantic-search.md) and the
+[synthetic benchmark report](docs/retrieval-benchmarks.md).

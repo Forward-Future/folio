@@ -29,6 +29,7 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm test
       - run: npm run test:chat-math
+      - run: npm run test:retrieval
       - run: npm run test:thumbnails
       - run: node --test scripts/test-word-files.cjs scripts/test-network-security.cjs scripts/test-release-build.mjs scripts/test-claude-path.cjs scripts/test-agy.cjs
       - run: node --test scripts/test-link-history.mjs scripts/test-text-direction.mjs
