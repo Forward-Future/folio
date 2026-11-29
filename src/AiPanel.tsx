@@ -402,6 +402,7 @@ export function AiPanel({ pdf, docId, revision, persist, docName, context, onCle
             )}
             {messages.map((m, i) => (
               <div key={i} className={`msg ${m.role}`}>
+                {m.notice && <p className="ai-checking" role="status">{m.notice}</p>}
                 {m.role === "user" ? (
                   <>
                     {m.context && <blockquote>p. {m.context.page}: {m.context.text.length > 220 ? m.context.text.slice(0, 220) + "…" : m.context.text}</blockquote>}
@@ -419,7 +420,6 @@ export function AiPanel({ pdf, docId, revision, persist, docName, context, onCle
                   </div>
                 ) : m.content ? (
                   <>
-                    {m.notice && <p className="ai-checking">{m.notice}</p>}
                     <Suspense fallback={<p style={{ whiteSpace: "pre-wrap" }}>{m.content}</p>}>
                       <AiMarkdown text={m.content} onPage={onGoToPage} pages={pdf.numPages}
                         sources={m.evidence && (m.evidence.revision === revision ? m.evidence.sources : [])} />
@@ -437,7 +437,10 @@ export function AiPanel({ pdf, docId, revision, persist, docName, context, onCle
       </div>
 
       <footer className="ai-foot">
-        {progress && <p className="ai-checking" role="status">Searching document text · {progress.done} / {progress.total} pages</p>}
+        {progress && <p className="ai-checking" role="progressbar" aria-label="Searching document text"
+          aria-valuemin={0} aria-valuenow={progress.done} aria-valuemax={progress.total}>
+          Searching document text · {progress.done} / {progress.total} pages
+        </p>}
         {context && (
           <div className="context-chip">
             <span>p. {context.page}: “{context.text.length > 90 ? context.text.slice(0, 90) + "…" : context.text}”</span>
