@@ -803,6 +803,116 @@ async function checkArabicEditing(app, page, folder, shots) {
   console.log("ok  Arabic ligatures, diacritics, and numbers survive editing, saving, and reopening");
 }
 
+// Type 3 digits with meaningless glyph names and no ToUnicode map, so text extraction returns control codes.
+function unreadableTextPdf(glyphScale = 0.001, fontSize = 24, placement = "70 100 Td") {
+  const digits = ["abcdefg", "fgbc", "abged", "abgcd", "fgbc", "afgcd"];
+  const bars = { a: "100 640 300 80", b: "340 360 80 320", c: "340 40 80 320", d: "100 0 300 80",
+    e: "80 40 80 320", f: "80 360 80 320", g: "100 320 300 80" };
+  const shapes = [digits[5], digits[2], "dot", digits[3], digits[0]].map(shape =>
+    shape === "dot" ? "180 0 120 120 re f" : [...shape].map(bar => `${bars[bar]} re f`).join(" "));
+  const stream = s => `<< /Length ${s.length} >>\nstream\n${s}\nendstream`;
+  const names = shapes.map((_, i) => `/q${i}`);
+  return testPdf([
+    "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>",
+    `<< /Type /Font /Subtype /Type3 /FontBBox [0 0 500 720] /FontMatrix [${glyphScale} 0 0 ${glyphScale} 0 0] /FirstChar 1 /LastChar 5 `
+      + `/Widths [500 500 500 500 500] /Encoding << /Differences [1 ${names.join(" ")}] >> /Resources << >> `
+      + `/CharProcs << ${names.map((name, i) => `${name} ${i + 6} 0 R`).join(" ")} >> >>`,
+    stream(`BT /F ${fontSize} Tf ${placement} <0102030405> Tj ET`),
+    ...shapes.map(shape => stream(`500 0 d0 ${shape}`)),
+  ]);
+}
+
+async function checkUnreadableEditing(app, page, folder, shots) {
+  const open = async (name, bytes) => {
+    await app.evaluate(({ BrowserWindow }, file) => BrowserWindow.getAllWindows()[0].webContents.send(
+      "folio:open-file", { name: file.name, data: Buffer.from(file.bytes) }), { name, bytes: Array.from(Buffer.from(bytes)) });
+    await page.window.waitForFunction(name => document.title.startsWith(name), name);
+    await page.getByRole("button", { name: "Edit mode", exact: true }).click();
+  };
+  const sheet = page.locator('.page[data-page-number="1"]');
+  const targets = sheet.locator(".folio-content-target");
+  const item = name => sheet.getByRole("button", { name, exact: true });
+  const input = sheet.getByRole("textbox", { name: "Edit text on page" });
+  const middle = async locator => {
+    const [box, paper] = await Promise.all([locator.boundingBox(), sheet.boundingBox()]);
+    return (box.x + box.width / 2 - paper.x) / paper.width;
+  };
+  const assertCentered = async (name, expected) => {
+    await item(name).waitFor();
+    const actual = await middle(item(name));
+    assert.ok(Math.abs(actual - expected) < 0.01, `${name} is centered at ${actual}, not ${expected}`);
+  };
+
+  await open("Unreadable text.pdf", unreadableTextPdf());
+  await targets.first().waitFor();
+  const center = await middle(targets.first());
+  await targets.first().click();
+  assert.equal(await input.inputValue(), "", "unreadable codes are not offered for editing");
+  assert.equal(await input.getAttribute("placeholder"), "New text");
+  assert.equal(await sheet.locator(".folio-old-text").count(), 0, "the original stays visible");
+  await page.getByText("Folio can't read this text. Type its replacement; the font will change.").waitFor();
+  await page.screenshot({ path: path.join(shots, "unreadable-edit.png") });
+  for (const nothing of ["", "   "]) {
+    await input.fill(nothing);
+    await input.press("Enter");
+    await input.waitFor({ state: "detached" });
+    await targets.first().click();
+    assert.equal(await input.inputValue(), "", "a blank box leaves the line alone");
+  }
+  await input.fill("73.25");
+  await input.press("Enter");
+  await assertCentered("73.25", center);
+  await page.screenshot({ path: path.join(shots, "unreadable-edit-after.png") });
+  await item("73.25").click();
+  await input.fill("123,456.78");
+  await input.press("Enter");
+  await assertCentered("123,456.78", center);
+  const file = path.join(folder, "unreadable-copy.pdf");
+  await captureDownload(app, file);
+  await page.getByRole("button", { name: "Save copy", exact: true }).click();
+  assert.equal(await app.evaluate(() => globalThis.folioReordered), "completed");
+  await open("Reopened replacement.pdf", readFileSync(file));
+  await item("123,456.78").click();
+  assert.equal(await input.inputValue(), "123,456.78");
+  await input.fill("9.10");
+  await input.press("Enter");
+  await assertCentered("9.10", center);
+  await captureDownload(app, path.join(folder, "unreadable-edited-again.pdf"));
+  await page.getByRole("button", { name: "Save copy", exact: true }).click();
+  assert.equal(await app.evaluate(() => globalThis.folioReordered), "completed");
+
+  await open("Small Type 3 size.pdf", unreadableTextPdf(0.01, 2.4));
+  const originalHeight = (await targets.first().boundingBox()).height;
+  await targets.first().click();
+  await input.fill("73.25");
+  await input.press("Enter");
+  await item("73.25").waitFor();
+  const replacementHeight = (await item("73.25").boundingBox()).height;
+  assert.ok(replacementHeight > originalHeight * 0.7, `replacement is ${replacementHeight}px tall, original ${originalHeight}px`);
+
+  // A tilted line's page-aligned box is much taller than its text, which must not inflate the replacement.
+  await open("Tilted text.pdf", unreadableTextPdf(0.001, 24, "0.866 0.5 -0.5 0.866 70 80 Tm"));
+  await targets.first().click();
+  const typed = await input.evaluate(el => parseFloat(el.style.fontSize));
+  const pageScale = (await sheet.boundingBox()).width / 200;
+  assert.ok(Math.abs(typed / pageScale - 24) < 1, `tilted text is edited at ${typed / pageScale}pt, not 24pt`);
+  await input.press("Escape");
+
+  const words = "BT /F 16 Tf 20 150 Td (This is an exam-) Tj 0 -20 Td (ple of split words.) Tj ET";
+  await open("Split word.pdf", testPdf([
+    "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", `<< /Length ${words.length} >>\nstream\n${words}\nendstream`,
+  ]));
+  await item("This is an exam-").click();
+  assert.equal(await input.inputValue(), "This is an exam-", "a word split by a hyphen stays readable");
+  await input.fill("This is one exam-");
+  await input.press("Enter");
+  await item("This is one exam-").waitFor();
+  console.log("ok  unreadable text can be replaced, stays centered, and survives saving and reopening");
+}
+
 export function linkHistoryPdf() {
   const content = "BT /F 16 Tf 40 1100 Td (Follow a PDF link, then go Back.) Tj ET";
   return testPdf([
@@ -1462,6 +1572,7 @@ export async function checkReaderTools(app, page, folder, shots) {
   await checkImageInsertion(app, page, folder, shots);
   await checkRightToLeftEditing(app, page, shots);
   await checkArabicEditing(app, page, folder, shots);
+  await checkUnreadableEditing(app, page, folder, shots);
   await checkLinkHistory(app, page, shots);
   await checkPageExport(app, page, folder, shots);
   await checkOrganizePages(app, page, folder, shots);
