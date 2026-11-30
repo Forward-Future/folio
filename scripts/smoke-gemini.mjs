@@ -40,7 +40,7 @@ export async function checkGemini(app, page) {
         options.signal.addEventListener("abort", () => { state.cancelled = true; controller.error(new Error("Stopped")); }, { once: true });
       } }));
       return new Response('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"internal thought","thought":true},{"text":"The comet reaches perihelion in April "}]}}]}\n\n'
-        + 'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"(p. 2)."}]},"finishReason":"STOP"}]}\n\n');
+        + 'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"[S1]."}]},"finishReason":"STOP"}]}\n\n');
     };
     state.restore = () => { net.fetch = fetch; Object.assign(safeStorage, original); };
     target.send("folio:open-file", { name: "Observatory log.pdf", data: Buffer.from(bytes, "base64") });
@@ -78,11 +78,11 @@ export async function checkGemini(app, page) {
     await panel.getByText("Billed by Google").waitFor();
     await panel.getByRole("textbox").fill("When does the comet reach perihelion?");
     await panel.getByRole("button", { name: "Send", exact: true }).click();
-    await panel.getByRole("button", { name: "(p. 2)" }).click();
+    await panel.getByRole("button", { name: "[S1 · p. 2]" }).click();
     await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "2");
     assert.equal(await panel.getByText("internal thought").count(), 0);
     const request = await app.evaluate(() => globalThis.geminiTest.request);
-    assert.match(JSON.parse(request.contents[0].parts[0].text).document.text, /\[Page 2\]/);
+    assert.equal(JSON.parse(request.contents[0].parts[0].text).document.evidence[0].page, 2);
     await app.evaluate(() => { globalThis.geminiTest.hold = true; });
     await panel.getByRole("textbox").fill("Continue");
     await panel.getByRole("button", { name: "Send", exact: true }).click();

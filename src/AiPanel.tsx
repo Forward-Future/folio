@@ -4,7 +4,7 @@ import { Icon } from "./icons";
 import { copyText } from "./clipboard";
 import type { PDFDocumentProxy } from "./pdf";
 import { getAiHistory, saveAiHistory } from "./recent";
-import { ocrSession } from "./lib/ocr";
+import { ContextError, MAX_QUESTION, planContext, type EvidenceRegistry, type SelectedPassage } from "./lib/ai-context/planner";
 import { AGY_URL, CLAUDE_CODE_URL, PROVIDERS, savedGeminiMode, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL } from "./ai";
 import { Modal } from "./Dialogs";
 import { readSetting } from "./preferences";
@@ -14,14 +14,16 @@ const AiMarkdown = lazy(() => import("./AiMarkdown").then((module) => ({ default
 export interface AiContext {
   text: string;
   page: number;
+  passages?: SelectedPassage[];
 }
 
 interface Message extends AiMessage {
   context?: AiContext;
+  evidence?: EvidenceRegistry;
+  notice?: string;
   error?: { message: string; code?: string; link?: string };
 }
 
-const MAX_DOC_CHARS = 400_000;
 const CLAUDE_MODELS = [
   { id: "", name: "Default model" },
   { id: "sonnet", name: "Sonnet" },
@@ -29,39 +31,6 @@ const CLAUDE_MODELS = [
   { id: "haiku", name: "Haiku" },
 ];
 
-// ── Document text ───────────────────────────────────────────────────────────────────────
-export type DocText = { text: string; truncated: boolean; recognized: boolean };
-// Keyed by the OCR version too: pages of a scan gain text while it is being recognized.
-const textCache = new WeakMap<PDFDocumentProxy, { version: number; text: Promise<DocText> }>();
-
-export function documentText(pdf: PDFDocumentProxy) {
-  const session = ocrSession(pdf);
-  const version = session?.version ?? 0;
-  const hit = textCache.get(pdf);
-  if (hit?.version === version) return hit.text;
-  const text = (async () => {
-    let text = "";
-    let truncated = false;
-    for (let n = 1; n <= pdf.numPages; n++) {
-      const content = await (await pdf.getPage(n)).getTextContent();
-      const page = content.items.map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : " ") : "")).join("")
-        .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-      const block = `[Page ${n}]\n${page}\n\n`;
-      if (text.length + block.length > MAX_DOC_CHARS) {
-        truncated = true;
-        break;
-      }
-      text += block;
-    }
-    // OCR can finish while extraction is awaiting a page; use the final state for the safety caveat.
-    const recognized = !!session && (session.embedded.size > 0 || [...session.pages.values()].some((items) => items.length));
-    return { text, truncated, recognized };
-  })();
-  textCache.set(pdf, { version, text });
-  return text;
-}
-
-// ── Panel ─────────────────────────────────────────────────────────────────────────────────
 // Keep partial replies and provider errors when the panel closes. Protected documents are session-only.
 const conversations = new Map<string, { messages: Message[]; generation: number; persist: boolean }>();
 let lastChatClear = 0;
@@ -95,7 +64,7 @@ function CopyResponse({ text }: { text: string }) {
 
 // Failed and empty answers aren't kept.
 const storedMessages = (messages: Message[]) =>
-  messages.filter((m) => !m.error && m.content).map(({ role, content, context }) => ({ role, content, ...(context ? { context } : {}) }));
+  messages.filter((m) => !m.error && m.content).map(({ error: _error, ...message }) => message);
 
 function NewConversationDialog({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
   return <div onMouseDownCapture={event => {
@@ -125,6 +94,7 @@ function NewConversationDialog({ onCancel, onConfirm }: { onCancel: () => void; 
 interface Props {
   pdf: PDFDocumentProxy;
   docId: string;
+  revision: string;
   /** Save the conversation with the document (off for password-protected documents). */
   persist: boolean;
   docName: string;
@@ -135,7 +105,7 @@ interface Props {
   onClose: () => void;
 }
 
-export function AiPanel({ pdf, docId, persist, docName, context, onClearContext, onGoToPage, onSettings, onClose }: Props) {
+export function AiPanel({ pdf, docId, revision, persist, docName, context, onClearContext, onGoToPage, onSettings, onClose }: Props) {
   const ai = window.folioDesktop?.ai;
   const [status, setStatus] = useState<AiStatus | null>(null);
   const provider = useSyncExternalStore(subscribeAiPreferences, savedProvider);
@@ -155,13 +125,14 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
   const [setupError, setSetupError] = useState<string | null>(null);
   const [confirmNew, setConfirmNew] = useState(false);
   const busyRef = useRef<string | null>(null);
-  const preparing = useRef<string | null>(null);
+  const preparing = useRef<AbortController | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const newConversationRef = useRef<HTMLButtonElement>(null);
   const cancelNew = () => { setConfirmNew(false); newConversationRef.current?.focus(); };
 
-  // The panel is mounted per document (keyed by docId in App), so this conversation always belongs to docId.
+  // Each panel is mounted for one PDF revision.
   const [generation, setGeneration] = useState<number | null>(() => conversations.get(docId)?.generation ?? (persist ? null : 0));
   const loaded = generation !== null;
   useEffect(() => {
@@ -246,6 +217,7 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   useEffect(() => () => {
+    preparing.current?.abort();
     preparing.current = null;
     const id = busyRef.current;
     if (!id) return;
@@ -261,8 +233,10 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
   }, [ai, docId, persist, generation]);
   const stop = () => {
     if (!busy) return;
-    if (preparing.current !== busy) { void ai?.cancel(busy); return; }
+    if (!preparing.current) { void ai?.cancel(busy); return; }
+    preparing.current.abort();
     preparing.current = null;
+    setProgress(null);
     busyRef.current = null;
     setBusy(null);
     setMessages(list => list.slice(0, -1));
@@ -270,36 +244,42 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
 
   const send = useCallback(async (question: string) => {
     if (!ai || !question.trim() || busyRef.current || !ready) return;
-    const turn: Message = { role: "user", content: question.trim(), ...(context ? { context } : {}) };
-    const history = [...messages.filter((m) => !m.error && m.content), turn];
+    const selection = context && { text: context.text, page: context.page };
+    const turn: Message = { role: "user", content: question.trim(), ...(selection ? { context: selection } : {}) };
+    const history = messages.filter(m => !m.error && m.content);
     const id = crypto.randomUUID();
-    preparing.current = id;
+    const controller = new AbortController();
+    preparing.current = controller;
     busyRef.current = id;
     setBusy(id);
     setMessages([...messages, turn, { role: "assistant", content: "" }]);
     setInput("");
     onClearContext();
     try {
-      const session = ocrSession(pdf);
-      const doc = (askProvider === "gemini" || askProvider === "openrouter" || askProvider === "custom") && context
-        ? { text: "", truncated: true, recognized: !!session && (session.embedded.has(context.page) || !!session.pages.get(context.page)?.length) }
-        : await documentText(pdf);
-      if (preparing.current !== id) return;
+      if (!context) setProgress({ done: 0, total: pdf.numPages });
+      const plan = await planContext({ pdf, name: docName, provider: askProvider, question: turn.content, history,
+        selection: context, signal: controller.signal, progress: (done, total) => setProgress({ done, total }) });
+      if (busyRef.current !== id || controller.signal.aborted) return;
       preparing.current = null;
-      await ai.ask({ id, provider: askProvider, model, document: { name: docName, ...doc },
-        messages: history.map(({ role, content, context }) => ({ role, content, ...(context ? { context } : {}) })) });
-    } catch {
+      setProgress(null);
+      const sources = plan.document.evidence.map(({ id, page }) => ({ id, page }));
+      setMessages(list => [...list.slice(0, -1), { role: "assistant", content: "", evidence: { revision, sources }, notice: plan.notice }]);
+      await ai.ask({ id, provider: askProvider, model, document: plan.document, messages: plan.messages });
+    } catch (error) {
       if (busyRef.current !== id) return;
       preparing.current = null;
       busyRef.current = null;
       setBusy(null);
+      setProgress(null);
       setMessages((list) => {
         const next = list.slice();
-        next[next.length - 1] = { role: "assistant", content: "", error: { message: "Folio couldn't send that question." } };
+        next[next.length - 1] = { role: "assistant", content: "", error: {
+          message: error instanceof ContextError ? error.message : "Folio couldn't send that question.",
+        } };
         return next;
       });
     }
-  }, [ai, pdf, context, messages, askProvider, model, docName, onClearContext, ready]);
+  }, [ai, pdf, context, messages, askProvider, model, docName, revision, onClearContext, ready]);
 
   const signIn = async () => {
     if (!ai) return;
@@ -422,6 +402,7 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
             )}
             {messages.map((m, i) => (
               <div key={i} className={`msg ${m.role}`}>
+                {m.notice && <p className="ai-checking" role="status">{m.notice}</p>}
                 {m.role === "user" ? (
                   <>
                     {m.context && <blockquote>p. {m.context.page}: {m.context.text.length > 220 ? m.context.text.slice(0, 220) + "…" : m.context.text}</blockquote>}
@@ -440,7 +421,8 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
                 ) : m.content ? (
                   <>
                     <Suspense fallback={<p style={{ whiteSpace: "pre-wrap" }}>{m.content}</p>}>
-                      <AiMarkdown text={m.content} onPage={onGoToPage} />
+                      <AiMarkdown text={m.content} onPage={onGoToPage} pages={pdf.numPages}
+                        sources={m.evidence && (m.evidence.revision === revision ? m.evidence.sources : [])} />
                     </Suspense>
                     {(!busy || i < messages.length - 1) && <CopyResponse text={m.content} />}
                   </>
@@ -455,6 +437,10 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
       </div>
 
       <footer className="ai-foot">
+        {progress && <p className="ai-checking" role="progressbar" aria-label="Searching document text"
+          aria-valuemin={0} aria-valuenow={progress.done} aria-valuemax={progress.total}>
+          Searching document text · {progress.done} / {progress.total} pages
+        </p>}
         {context && (
           <div className="context-chip">
             <span>p. {context.page}: “{context.text.length > 90 ? context.text.slice(0, 90) + "…" : context.text}”</span>
@@ -474,6 +460,7 @@ export function AiPanel({ pdf, docId, persist, docName, context, onClearContext,
             ref={inputRef}
             value={input}
             rows={2}
+            maxLength={MAX_QUESTION}
             disabled={!ready}
             placeholder={placeholder}
             onChange={(e) => setInput(e.target.value)}

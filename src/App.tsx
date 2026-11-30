@@ -23,7 +23,7 @@ import { Icon, type IconName } from "./icons";
 import { Welcome } from "./Welcome";
 import { Sidebar, type SidebarTab } from "./Sidebar";
 import { MarkupController, type Mark, type MarkupState } from "./markup";
-import { HighlightMenu, NoteBox, SelectionPopover, useTextSelection, type SelectionInfo } from "./Selection";
+import { HighlightMenu, NoteBox, selectedPages, SelectionPopover, useTextSelection, type SelectionInfo } from "./Selection";
 import { NotesPanel } from "./NotesPanel";
 import { notesJson, notesMarkdown } from "./noteExport";
 import { copyText } from "./clipboard";
@@ -111,6 +111,7 @@ interface OpenDoc {
   /** Original library entry while content edits are held in memory. */
   sourceId?: string;
   historyAllowed: boolean;
+  encrypted: boolean;
   edits?: { original?: Blob; changes: PdfChange[] };
 }
 
@@ -511,8 +512,9 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         const id = await contentKey(data);
         signal.throwIfAborted();
         const existing = revision ? undefined : await getRecent(id);
-        const historyAllowed = !password && data.byteLength <= MAX_RECENT_FILE_BYTES && (revision ? revision.historyAllowed :
-          await pdf.getMetadata().then(({ info }) => !(info as { EncryptFilterName?: string }).EncryptFilterName).catch(() => false));
+        const encrypted = !!password || await pdf.getMetadata()
+          .then(({ info }) => !!(info as { EncryptFilterName?: string }).EncryptFilterName).catch(() => true);
+        const historyAllowed = !encrypted && data.byteLength <= MAX_RECENT_FILE_BYTES && (revision?.historyAllowed ?? true);
         const edits = edit && { original: edit.doc.edits?.original ?? (historyAllowed ? pdfBlob(await edit.doc.pdf.getData()) : undefined),
           changes: [...changesForCopy(edit.doc, edit.doc.pdf.annotationStorage.size > 0), edit.change] };
         signal.throwIfAborted();
@@ -548,7 +550,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         }
         persistRef.current = !password && !revision;
         const markupReady = markupRef.current!.load(id, persistRef.current, reading);
-        const next: OpenDoc = { id, name, size: data.byteLength, pdf, password, markupReady, sourceId: revision?.sourceId ?? revision?.id, historyAllowed, edits };
+        const next: OpenDoc = { id, name, size: data.byteLength, pdf, password, encrypted, markupReady, sourceId: revision?.sourceId ?? revision?.id, historyAllowed, edits };
         docRef.current = next;
         setNoteBox(null);
         setPinned(null);
@@ -958,8 +960,8 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     flash("Highlight removed");
   };
 
-  const askAbout = (text: string, pageNumber: number) => {
-    setAiContext({ text, page: pageNumber });
+  const askAbout = (text: string, pageNumber: number, passages?: AiContext["passages"]) => {
+    setAiContext({ text, page: passages?.[0]?.page ?? pageNumber, passages });
     setAiOpen(true);
     setHistoryOpen(false);
     document.getSelection()?.removeAllRanges();
@@ -1729,7 +1731,11 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
               colors={HIGHLIGHTS}
               current={highlightColor}
               onHighlight={(hex, note) => void quickHighlight(hex, note)}
-              onAsk={() => { setPinned(null); askAbout(selection.text, selection.page); }}
+              onAsk={() => {
+                const passages = container && selectedPages(selection.range, container);
+                setPinned(null);
+                askAbout(selection.text, selection.page, passages?.length ? passages : undefined);
+              }}
               onPin={() => setPinned(selection)}
               onDismiss={dismissSelection}
             />
@@ -1787,12 +1793,13 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
           onOpen={(v, blob) => tabs.open([{ kind: "blob", name: v.name, blob }])}
           onDownload={(v, blob) => saveBlob(blob, v.name.replace(/\.pdf$/i, "") + ` (v${v.number}).pdf`)}
           onClose={() => setHistoryOpen(false)} />}
-        {doc && aiOpen && !focus && (
+        {doc && active && aiOpen && !focus && (
           <AiPanel
-            key={`${doc.sourceId ?? doc.id}:${doc.password ? 0 : chatGeneration}`}
+            key={`${doc.pdf.loadingTask.docId}:${doc.encrypted ? 0 : chatGeneration}`}
             pdf={doc.pdf}
             docId={doc.sourceId ?? doc.id}
-            persist={!doc.password}
+            revision={doc.id}
+            persist={!doc.encrypted}
             docName={doc.name}
             context={aiContext}
             onClearContext={() => setAiContext(null)}
