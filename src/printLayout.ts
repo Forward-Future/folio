@@ -12,6 +12,26 @@ export const PAPER = { Letter: { width: 612, height: 792 }, A4: { width: 595.28,
 export const DEFAULT_PRINT: PrintSettings = { mode: "size", sizing: "fit", scale: 100, paper: "Letter", orientation: "auto",
   perSheet: 2, grayscale: false, toner: false, dpi: 150, overlapPoints: 18 };
 
+// Letter is standard only in these regions; everywhere else prints on A4. An unknown region keeps Letter.
+const LETTER_REGIONS = new Set(["US", "CA", "MX", "PH", "PR", "CL", "CO", "VE", "GT", "SV", "CR", "PA", "DO", "BO", "NI"]);
+export function defaultPaper(region?: string): PrintSettings["paper"] {
+  return !region || LETTER_REGIONS.has(region.toUpperCase()) ? "Letter" : "A4";
+}
+
+const PAPER_KEY = "folio:print-paper";
+/** The paper last chosen in the print dialog, else the default for the OS region. */
+export function initialPaper(region?: string, stored?: string | null): PrintSettings["paper"] {
+  return stored === "Letter" || stored === "A4" || stored === "Legal" ? stored : defaultPaper(region);
+}
+export function loadPaper(): PrintSettings["paper"] {
+  let stored: string | null = null;
+  try { stored = localStorage.getItem(PAPER_KEY); } catch { /* storage unavailable, use the default */ }
+  return initialPaper(typeof window === "undefined" ? undefined : window.folioDesktop?.region, stored);
+}
+export function savePaper(paper: PrintSettings["paper"]) {
+  try { localStorage.setItem(PAPER_KEY, paper); } catch { /* not remembered, harmless */ }
+}
+
 export type OverlapUnit = "in" | "mm";
 export const overlapToPoints = (value: number, unit: OverlapUnit) => value * 72 / (unit === "mm" ? 25.4 : 1);
 export const overlapFromPoints = (points: number, unit: OverlapUnit) => points / 72 * (unit === "mm" ? 25.4 : 1);
