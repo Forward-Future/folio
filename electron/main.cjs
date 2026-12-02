@@ -18,6 +18,7 @@ const { MAX_DOCUMENT_BYTES, checkDiskPath, resolvePath, readRegular } = require(
 if (!app.isPackaged && process.env.FOLIO_TEST_USER_DATA) app.setPath("userData", process.env.FOLIO_TEST_USER_DATA);
 // Automated tests drive a window that never appears, so a local run doesn't take over the screen or focus.
 const TEST_HIDDEN = !app.isPackaged && process.env.FOLIO_TEST_HIDDEN === "1";
+const TEST_REGION = !app.isPackaged && process.env.FOLIO_TEST_USER_DATA ? (process.env.FOLIO_TEST_REGION || "US") : null;
 // macOS gives every ordinary app a Dock icon, whatever its windows do. An accessory app has none and can't come
 // forward by itself. The test scripts start a copy of Electron that is one from its first moment
 // (scripts/electron-path.mjs); this covers a hidden launch of the ordinary Electron, set right away because the Dock
@@ -277,6 +278,9 @@ function createWindow() {
     ...(IS_MAC ? { trafficLightPosition: { x: 18, y: 18 } } : { titleBarOverlay: TITLEBAR[theme] }),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
+      // The OS region (not the UI language) decides the default paper size. Test runs use US (Letter) unless
+      // FOLIO_TEST_REGION names another region, so smoke tests give the same result on every machine.
+      additionalArguments: [`--folio-region=${TEST_REGION ?? app.getLocaleCountryCode() ?? ""}`],
       contextIsolation: true,
       sandbox: true,
       plugins: true, // Chromium's PDF viewer, used for printing

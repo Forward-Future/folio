@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { PDFDocumentProxy } from "./pdf";
 import { Modal } from "./Dialogs";
-import { DEFAULT_PRINT, parsePages, planSheets, checkPrintBudget, overlapFromPoints, overlapToPoints, type OverlapUnit, type PageSize, type PrintSettings } from "./printLayout";
+import { DEFAULT_PRINT, loadPaper, savePaper, parsePages, planSheets, checkPrintBudget, overlapFromPoints, overlapToPoints, type OverlapUnit, type PageSize, type PrintSettings } from "./printLayout";
 import { renderPrintSheet, encodePrintSheet } from "./printRender";
 import "./print.css";
 
@@ -55,7 +55,7 @@ export function PrintDialog({ pdf, currentPage, name, onPrint, onClose }: {
   pdf: PDFDocumentProxy; currentPage: number; name: string; onPrint: () => void; onClose: () => void;
 }) {
   const [advanced, setAdvanced] = useState(false);
-  const [settings, setSettings] = useState(DEFAULT_PRINT);
+  const [settings, setSettings] = useState(() => ({ ...DEFAULT_PRINT, paper: loadPaper() }));
   const [overlapUnit, setOverlapUnit] = useState<OverlapUnit>("in");
   const [selection, setSelection] = useState("all");
   const [range, setRange] = useState("");
@@ -202,7 +202,7 @@ export function PrintDialog({ pdf, currentPage, name, onPrint, onClose }: {
               </select></div>
               {selection === "range" && <input aria-label="Page range" placeholder="1-3, 5" value={range} onChange={e => setRange(e.target.value)} />}</section>
               <details><summary>Paper and quality</summary><label className="print-inline">Print quality<select aria-label="Print quality" value={settings.dpi} onChange={e => update("dpi", +e.target.value as PrintSettings["dpi"])}>{[150, 300, 600].map(dpi => <option key={dpi} value={dpi}>{dpi} dpi</option>)}</select></label>
-                <label className="print-inline">Paper size<select value={settings.paper} onChange={e => update("paper", e.target.value as PrintSettings["paper"])}>{["Letter", "A4", "Legal"].map(p => <option key={p}>{p}</option>)}</select></label>
+                <label className="print-inline">Paper size<select value={settings.paper} onChange={e => { const paper = e.target.value as PrintSettings["paper"]; savePaper(paper); update("paper", paper); }}>{["Letter", "A4", "Legal"].map(p => <option key={p}>{p}</option>)}</select></label>
                 <h3>Orientation</h3><div className="print-radio-row">{(["auto", "portrait", "landscape"] as const).map(value => <label key={value}><input type="radio" name="print-orientation" checked={settings.orientation === value} onChange={() => update("orientation", value)} />{value[0].toUpperCase() + value.slice(1)}</label>)}</div>
                 <label className="print-check"><input type="checkbox" checked={settings.grayscale} onChange={e => update("grayscale", e.target.checked)} />Print in grayscale</label>
                 <label className="print-check"><input type="checkbox" checked={settings.toner} onChange={e => update("toner", e.target.checked)} />Save ink/toner</label>

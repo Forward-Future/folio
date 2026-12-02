@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld("folioDesktop", {
   openDocument: (file) => ipcRenderer.invoke("folio:open-document", webUtils.getPathForFile(file)),
   ready: () => ipcRenderer.invoke("folio:ready"),
   platform: process.platform,
+  region: (process.argv.find(a => a.startsWith("--folio-region=")) || "").slice("--folio-region=".length),
   openDownload: () => ipcRenderer.invoke("folio:open-download"),
   downloadOcrModel: (code) => ipcRenderer.invoke("folio:download-ocr-model", code),
   /**
