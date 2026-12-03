@@ -7,7 +7,7 @@ const crypto = require("node:crypto");
 const forge = require("node-forge");
 const QRCode = require("qrcode");
 const {
-  PDFArray, PDFDocument, PDFHexString, PDFInvalidObject, PDFName, PDFNumber, PDFRef, PDFSignature, PDFString,
+  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFInvalidObject, PDFName, PDFNumber, PDFRef, PDFSignature, PDFStream, PDFString,
   StandardFonts, beginText, endText, fill, popGraphicsState, pushGraphicsState, rectangle, setFillingGrayscaleColor,
   setFontAndSize, setTextMatrix, showText,
 } = require("pdf-lib");
@@ -322,17 +322,23 @@ async function signPdf(pdfBytes, { p12, password, page = 1, rect, field: fieldNa
   if (info.expired) throw new CertificateError(t("This certificate expired on {v0}. Signatures made with it aren't valid.", { v0: day(info.validTo) }));
   if (info.notYetValid) throw new CertificateError(t("This certificate is valid from {v0}.", { v0: day(info.validFrom) }));
 
+  const original = Buffer.from(pdfBytes);
   let pdfDoc;
-  try { pdfDoc = await PDFDocument.load(pdfBytes, { updateMetadata: false }); }
+  try { pdfDoc = await PDFDocument.load(original, { updateMetadata: false }); }
   catch (error) {
     if (/encrypt/i.test(String(error?.message))) throw new CertificateError(t("Folio can't sign password-protected PDFs."));
     throw new CertificateError(t("Couldn't read this PDF for signing."));
   }
   if (pdfDoc.isEncrypted) throw new CertificateError(t("Folio can't sign password-protected PDFs."));
-  // Folio rewrites the whole file to add the signature, which would break signatures already in it.
+  // The signature is appended as an incremental update, leaving the original bytes (and any signatures in them) as
+  // they are. The snapshot is taken before anything touches the document, so every change lands in the update.
+  const xref = lastXref(original);
+  if (xref) pdfDoc.context.largestObjectNumber = Math.max(pdfDoc.context.largestObjectNumber, xref.size - 1);
+  const before = xref ? snapshot(pdfDoc) : null;
   let signed = false;
   try { signed = pdfDoc.getForm().getFields().some(f => f instanceof PDFSignature && f.acroField.dict.has(PDFName.of("V"))); } catch { /* no usable form */ }
-  if (signed) throw new CertificateError(t("This PDF is already signed. Folio can't add another signature to it."));
+  if (signed && !xref) throw new CertificateError(t("This signed PDF is damaged, so adding a signature would break the ones already in it."));
+  if (signed && certifiedNoChanges(pdfDoc)) throw new CertificateError(t("This PDF was certified to allow no changes, so another signature would invalidate it."));
 
   const clean = (text) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
   const details = { name: info.name, provider: info.provider, date: localIso(now), reason: clean(reason), location: clean(location) };
@@ -366,8 +372,142 @@ async function signPdf(pdfBytes, { p12, password, page = 1, rect, field: fieldNa
     annots.push(widget);
     fields.push(widget);
   }
-  const prepared = Buffer.from(await pdfDoc.save({ useObjectStreams: false }));
+  // A file whose end can't be read (no startxref) is rewritten whole; that is only allowed above when it has no signatures.
+  await pdfDoc.flush();
+  const prepared = xref ? appendUpdate(original, pdfDoc, before, xref) : Buffer.from(await pdfDoc.save({ useObjectStreams: false }));
   return new SignPdf().sign(prepared, new CmsSigner(identity), now);
+}
+
+/** True when a certification signature (DocMDP) allows no changes at all, which includes adding signatures. */
+function certifiedNoChanges(pdfDoc) {
+  try {
+    const perms = pdfDoc.catalog.lookupMaybe(PDFName.of("Perms"), PDFDict);
+    const certification = perms?.lookupMaybe(PDFName.of("DocMDP"), PDFDict);
+    const references = certification?.lookupMaybe(PDFName.of("Reference"), PDFArray);
+    if (!references) return false;
+    for (let i = 0; i < references.size(); i++) {
+      const reference = references.lookupMaybe(i, PDFDict);
+      if (reference?.lookupMaybe(PDFName.of("TransformMethod"), PDFName) !== PDFName.of("DocMDP")) continue;
+      const params = reference.lookupMaybe(PDFName.of("TransformParams"), PDFDict);
+      // /P defaults to 2 (form filling and signing allowed).
+      return (params?.lookupMaybe(PDFName.of("P"), PDFNumber)?.asNumber() ?? 2) === 1;
+    }
+  } catch { /* an unreadable /Perms doesn't certify anything */ }
+  return false;
+}
+
+/**
+ * The last cross-reference section: where it starts, whether it is a stream (PDF 1.5+) and the trailer's /Size.
+ * Null when the end of the file doesn't point at one, as in damaged files pdf-lib had to recover.
+ */
+function lastXref(bytes) {
+  const tailStart = Math.max(0, bytes.length - 4096);
+  const tail = bytes.subarray(tailStart).toString("latin1");
+  const at = tail.lastIndexOf("startxref");
+  const match = at >= 0 && /^startxref\s+(\d+)\s+%%EOF/.exec(tail.slice(at));
+  if (!match) return null;
+  const offset = Number(match[1]);
+  if (!(offset > 0 && offset < tailStart + at)) return null;
+  const head = bytes.subarray(offset, offset + 64).toString("latin1");
+  let dictionary;
+  if (/^xref\s/.test(head)) {
+    const trailer = bytes.indexOf("trailer", offset, "latin1");
+    if (trailer < 0) return null;
+    dictionary = bytes.subarray(trailer, trailer + 4096).toString("latin1");
+  } else if (/^\d+\s+\d+\s+obj\b/.test(head)) {
+    const stream = bytes.indexOf("stream", offset, "latin1");
+    dictionary = bytes.subarray(offset, stream < 0 ? offset + 4096 : stream).toString("latin1");
+    if (!/\/Type\s*\/XRef\b/.test(dictionary)) return null;
+  } else return null;
+  const size = /\/Size\s+(\d+)/.exec(dictionary);
+  if (!size) return null;
+  return { offset, stream: !/^xref/.test(head), size: Number(size[1]) };
+}
+
+const refKey = (ref) => `${ref.objectNumber} ${ref.generationNumber}`;
+
+/** pdf-lib's serialization of every indirect object that isn't a stream (streams are never edited in place). */
+function snapshot(pdfDoc) {
+  const objects = new Map();
+  for (const [ref, object] of pdfDoc.context.enumerateIndirectObjects()) {
+    objects.set(refKey(ref), object instanceof PDFStream || object instanceof PDFInvalidObject ? null : object.toString());
+  }
+  return objects;
+}
+
+function objectBytes(object) {
+  const bytes = new Uint8Array(object.sizeInBytes());
+  object.copyBytesInto(bytes, 0);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+/**
+ * The original file followed by an incremental update (ISO 32000 7.5.6) with the objects that are new or changed
+ * since `before`, and a cross-reference section of the same kind as the file's last one, chained to it with /Prev.
+ */
+function appendUpdate(original, pdfDoc, before, xref) {
+  const { context } = pdfDoc;
+  const changed = context.enumerateIndirectObjects().filter(([ref, object]) => {
+    const key = refKey(ref);
+    if (!before.has(key)) return true;
+    const previous = before.get(key);
+    return previous !== null && previous !== object.toString();
+  }).sort(([a], [b]) => a.objectNumber - b.objectNumber);
+
+  const parts = [original];
+  let length = original.length;
+  const push = (data) => { const buffer = typeof data === "string" ? Buffer.from(data, "latin1") : data; parts.push(buffer); length += buffer.length; };
+  if (original[original.length - 1] !== 0x0a && original[original.length - 1] !== 0x0d) push("\n");
+  const entries = [];
+  for (const [ref, object] of changed) {
+    entries.push({ number: ref.objectNumber, generation: ref.generationNumber, offset: length });
+    push(`${ref.objectNumber} ${ref.generationNumber} obj\n`);
+    push(objectBytes(object));
+    push("\nendobj\n");
+  }
+
+  const { Root, Info, ID } = context.trailerInfo;
+  const trailer = [`/Root ${Root}`, Info ? `/Info ${Info}` : "", ID ? `/ID ${ID}` : "", `/Prev ${xref.offset}`].filter(Boolean).join(" ");
+  const xrefOffset = length;
+  let size = Math.max(xref.size, context.largestObjectNumber + 1);
+  if (xref.stream) {
+    const number = size++;
+    entries.push({ number, generation: 0, offset: xrefOffset });
+    const offsetWidth = Math.max(4, Math.ceil(xrefOffset.toString(16).length / 2));
+    const rows = entries.map(({ offset, generation }) => {
+      const row = Buffer.alloc(1 + offsetWidth + 2);
+      row[0] = 1;
+      row.writeUIntBE(offset, 1, offsetWidth);
+      row.writeUInt16BE(generation, 1 + offsetWidth);
+      return row;
+    });
+    const data = Buffer.concat(rows);
+    const index = runs(entries).map(run => `${run.start} ${run.items.length}`).join(" ");
+    push(`${number} 0 obj\n<< /Type /XRef /Size ${size} /Index [${index}] /W [1 ${offsetWidth} 2] ${trailer} /Length ${data.length} >>\nstream\n`);
+    push(data);
+    push("\nendstream\nendobj\n");
+  } else {
+    push("xref\n");
+    for (const run of runs(entries)) {
+      push(`${run.start} ${run.items.length}\n`);
+      for (const { offset, generation } of run.items) push(`${String(offset).padStart(10, "0")} ${String(generation).padStart(5, "0")} n\r\n`);
+    }
+    push(`trailer\n<< /Size ${size} ${trailer} >>\n`);
+  }
+  push(`startxref\n${xrefOffset}\n%%EOF\n`);
+  return Buffer.concat(parts, length);
+}
+
+/** Entries sorted by object number, grouped into runs of consecutive numbers (the xref subsections). */
+function runs(entries) {
+  const sorted = [...entries].sort((a, b) => a.number - b.number);
+  const result = [];
+  for (const entry of sorted) {
+    const last = result[result.length - 1];
+    if (last && last.start + last.items.length === entry.number) last.items.push(entry);
+    else result.push({ start: entry.number, items: [entry] });
+  }
+  return result;
 }
 
 /** Signature1, or Signature2... when the form already has a field by that name. */

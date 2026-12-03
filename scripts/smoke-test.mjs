@@ -764,8 +764,11 @@ try {
     formPage.drawText("Applicant signature:", { x: 72, y: 160, size: 12, font: helvetica });
     const widget = formDoc.context.register(formDoc.context.obj({ Type: "Annot", Subtype: "Widget", FT: "Sig",
       T: PDFString.of("ApplicantSignature"), Rect: [72, 60, 300, 140], F: 4, P: formPage.ref }));
-    formPage.node.set(PDFName.of("Annots"), formDoc.context.obj([widget]));
-    formDoc.getForm().acroForm.dict.set(PDFName.of("Fields"), formDoc.context.obj([widget]));
+    // A second person signs in the other field later, into the copy that already holds the first signature.
+    const witness = formDoc.context.register(formDoc.context.obj({ Type: "Annot", Subtype: "Widget", FT: "Sig",
+      T: PDFString.of("WitnessSignature"), Rect: [320, 60, 540, 140], F: 4, P: formPage.ref }));
+    formPage.node.set(PDFName.of("Annots"), formDoc.context.obj([widget, witness]));
+    formDoc.getForm().acroForm.dict.set(PDFName.of("Fields"), formDoc.context.obj([widget, witness]));
     const formBytes = await formDoc.save();
     const fieldSignedPath = path.join(env.FOLIO_TEST_USER_DATA, "field-signed.pdf");
     await app.evaluate(({ dialog, BrowserWindow }, { files, data }) => {
@@ -788,20 +791,41 @@ try {
     assert.equal(await signDialog.getByLabel("Stamp position").inputValue() !== "place", true, "the detected field is the quick pick");
     await signDialog.getByRole("button", { name: "Sign and save" }).click();
     await page.window.waitForFunction(() => document.title.startsWith("field-signed.pdf"), null, { timeout: 30_000 });
-    const fieldSigned = await PDFDocument.load(readFileSync(fieldSignedPath));
-    const fields = fieldSigned.getForm().getFields();
-    assert.deepEqual(fields.map(field => field.getName()), ["ApplicantSignature"]);
-    assert.ok(fields[0].acroField.dict.has(PDFName.of("V")), "the chosen field holds the signature");
-    // Close both new tabs once each has rendered, whichever one becomes active first.
-    for (let open = 2; open > 0; open--) {
-      await page.window.waitForFunction(() => /^(field-signed|Application)\.pdf/.test(document.title), null, { timeout: 15_000 });
+    const fieldSignedBytes = readFileSync(fieldSignedPath);
+    const signedFieldNames = async (bytes) => (await PDFDocument.load(bytes)).getForm().getFields()
+      .filter(field => field.acroField.dict.has(PDFName.of("V"))).map(field => field.getName()).sort();
+    assert.deepEqual((await PDFDocument.load(fieldSignedBytes)).getForm().getFields().map(field => field.getName()),
+      ["ApplicantSignature", "WitnessSignature"]);
+    assert.deepEqual(await signedFieldNames(fieldSignedBytes), ["ApplicantSignature"], "the chosen field holds the signature");
+    console.log("ok  a saved certificate signed into an existing signature field");
+
+    // The signed copy can be signed again: only the field still empty is offered, and the first signature is kept.
+    const twiceSignedPath = path.join(env.FOLIO_TEST_USER_DATA, "twice-signed.pdf");
+    await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, twiceSignedPath);
+    await page.locator(".textLayer span:not(.markedContent)").first().waitFor({ timeout: 30_000 });
+    await page.getByText("Signature field detected").waitFor({ timeout: 15_000 });
+    await openDigitalSigning();
+    await savedCertificate.click();
+    await signDialog.getByLabel("Password").fill("smoke");
+    await signDialog.getByRole("button", { name: "Open certificate" }).click();
+    await signDialog.getByText(signer, { exact: true }).waitFor();
+    assert.deepEqual(await signDialog.getByLabel("Stamp position").locator("option").allTextContents(),
+      ["Signature field: WitnessSignature", "Choose a place on the page"], "the signed field isn't offered again");
+    await signDialog.getByRole("button", { name: "Sign and save" }).click();
+    await page.window.waitForFunction(() => document.title.startsWith("twice-signed.pdf"), null, { timeout: 30_000 });
+    const twiceSigned = readFileSync(twiceSignedPath);
+    assert.deepEqual(twiceSigned.subarray(0, fieldSignedBytes.length), fieldSignedBytes, "the first signed revision is left byte for byte");
+    assert.deepEqual(await signedFieldNames(twiceSigned), ["ApplicantSignature", "WitnessSignature"]);
+    // Close the three new tabs once each has rendered, whichever one becomes active first.
+    for (let open = 3; open > 0; open--) {
+      await page.window.waitForFunction(() => /^(twice-signed|field-signed|Application)\.pdf/.test(document.title), null, { timeout: 15_000 });
       await page.locator(".textLayer span:not(.markedContent)").first().waitFor({ timeout: 30_000 });
       const closing = (await page.window.title()).split(" ")[0];
       await page.keyboard.press("ControlOrMeta+w");
       await page.window.waitForFunction(name => !document.title.startsWith(name), closing, { timeout: 15_000 });
     }
     await page.locator(".freeTextEditor", { hasText: "Saved text box" }).waitFor({ timeout: 15_000 });
-    console.log("ok  a saved certificate signed into an existing signature field");
+    console.log("ok  a signed copy was signed again into its remaining field, keeping the first signature");
 
     // Escape leaves the placement step without signing.
     await openDigitalSigning();

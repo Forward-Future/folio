@@ -65,14 +65,19 @@ function opensslVerify(signature, content) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-/** Checks the CMS signature in the PDF covers exactly its byte ranges and was made by `expected`. */
-function verify(pdf, expected, chain = ca) {
+/**
+ * Checks the PDF's last CMS signature (or the `index`th of them) covers exactly its byte ranges and was made by
+ * `expected`. Only the last one reaches the end of the file; an earlier one covers its own revision, up to its %%EOF.
+ */
+function verify(pdf, expected, chain = ca, index = -1) {
   const text = pdf.toString("latin1");
-  const match = /\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/.exec(text);
+  const matches = [...text.matchAll(/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/g)];
+  const match = matches.at(index);
   assert.ok(match, "has /ByteRange");
   const [a, b, c, d] = match.slice(1).map(Number);
   assert.equal(a, 0);
-  assert.equal(c + d, pdf.length, "byte range reaches the end of the file");
+  if (match === matches.at(-1)) assert.equal(c + d, pdf.length, "byte range reaches the end of the file");
+  else assert.match(text.slice(c + d - 6, c + d), /%%EOF$/, "byte range ends at its revision's %%EOF");
   const contents = text.slice(b, c);
   assert.match(contents, /^<[0-9a-f]+>$/i, "/Contents sits between the byte ranges");
   assert.match(text.slice(b - 12, b), /\/Contents\s*$/);
@@ -139,9 +144,70 @@ test("an expired certificate is refused", async () => {
   await assert.rejects(signPdf(SAMPLE, { p12: file, password: PASSWORD }), /expired/);
 });
 
-test("an already signed PDF is refused", async () => {
-  const once = await signPdf(SAMPLE, { p12: modern, password: PASSWORD });
-  await assert.rejects(signPdf(once, { p12: modern, password: PASSWORD }), /already signed/);
+/** The other signer: a second person with their own certificate from the same CA. */
+const otherKeys = keyPair();
+const other = certificate({ subject: [{ shortName: "CN", value: "MIGUEL EMILIO DE MERA" }, { shortName: "C", value: "EC" }], issuer: caSubject,
+  keys: otherKeys, signingKey: caKeys.privateKey, from: new Date(Date.now() - DAY), to: new Date(Date.now() + 365 * DAY), serial: "0d0e0f" });
+const otherP12 = p12(otherKeys.privateKey, [ca, other], "3des");
+
+/**
+ * Names of the signature fields that hold a signature. pdf.js, an independent parser that reads the file through its
+ * cross-reference chain, must find the same ones, with only the newest covering the whole file and each older one
+ * followed by exactly the revisions appended after it.
+ */
+async function signedFields(pdf) {
+  const doc = await PDFDocument.load(pdf);
+  const names = doc.getForm().getFields().filter(f => f.constructor.name === "PDFSignature" && f.acroField.dict.has(PDFName.of("V")))
+    .map(f => f.getName());
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const task = pdfjs.getDocument({ data: new Uint8Array(pdf), verbosity: 0 });
+  try {
+    const signatures = await (await task.promise).getSignatures() ?? [];
+    assert.deepEqual(signatures.map(s => s.fieldName).sort(), [...names].sort(), "pdf.js finds the same signatures");
+    // Newest first.
+    signatures.forEach((signature, index) => {
+      assert.equal(signature.coversWholeDocument, index === 0, `only the newest signature covers the whole file (${signature.fieldName})`);
+      assert.equal(signature.modificationsAfterSignature, index, `${signature.fieldName} is followed by ${index} revisions`);
+    });
+  } finally { await task.destroy(); }
+  return names;
+}
+
+for (const [kind, source] of [["a classic cross-reference table", SAMPLE], ["object and cross-reference streams", null]]) {
+  test(`a signed PDF with ${kind} can be signed again, by someone else and by the same certificate`, async () => {
+    const start = source ?? Buffer.from(await (await PDFDocument.load(SAMPLE)).save({ useObjectStreams: true }));
+    if (!source) assert.match(start.toString("latin1"), /\/Type\s*\/XRef/, "the fixture uses a cross-reference stream");
+    const first = await signPdf(start, { p12: otherP12, password: PASSWORD, page: 1, rect: [40, 40, 260, 110] });
+    const second = await signPdf(first, { p12: modern, password: PASSWORD, page: 1, rect: [300, 40, 560, 110] });
+    const third = await signPdf(second, { p12: modern, password: PASSWORD, page: 1, rect: [300, 140, 560, 210] });
+    // Each signature is appended: the earlier revisions are left byte for byte, so their signatures stay valid.
+    assert.deepEqual(first.subarray(0, start.length), start, "the original is left as it was");
+    assert.deepEqual(second.subarray(0, first.length), first, "the first signed revision is left as it was");
+    assert.deepEqual(third.subarray(0, second.length), second, "the second signed revision is left as it was");
+    verify(third, other, ca, 0);
+    verify(third, signer, ca, 1);
+    verify(third, signer, ca, 2);
+    assert.deepEqual((await signedFields(third)).sort(), ["Signature1", "Signature2", "Signature3"]);
+    assert.equal((await PDFDocument.load(third)).getPage(0).node.Annots().size(), 3, "three stamps on the page");
+  });
+}
+
+test("a PDF signed elsewhere with an empty field left can be signed into that field", async () => {
+  const theirs = await signPdf(await formWithSignatureField(), { p12: otherP12, password: PASSWORD, rect: [40, 40, 260, 110] });
+  const out = await signPdf(theirs, { p12: modern, password: PASSWORD, field: "ApplicantSignature" });
+  assert.deepEqual(out.subarray(0, theirs.length), theirs);
+  verify(out, other, ca, 0);
+  verify(out, signer, ca, 1);
+  assert.deepEqual((await signedFields(out)).sort(), ["ApplicantSignature", "Signature1"]);
+});
+
+test("a PDF certified to allow no changes is refused", async () => {
+  const doc = await PDFDocument.load(await signPdf(SAMPLE, { p12: otherP12, password: PASSWORD }));
+  const params = doc.context.obj({ Type: "TransformParams", P: 1, V: PDFName.of("1.2") });
+  doc.catalog.set(PDFName.of("Perms"), doc.context.obj({ DocMDP: doc.context.register(doc.context.obj({ Type: "Sig",
+    Reference: [doc.context.obj({ Type: "SigRef", TransformMethod: "DocMDP", TransformParams: params })] })) }));
+  const certified = Buffer.from(await doc.save({ useObjectStreams: false }));
+  await assert.rejects(signPdf(certified, { p12: modern, password: PASSWORD }), /certified to allow no changes/);
 });
 
 test("a file that isn't a certificate is refused", () => {

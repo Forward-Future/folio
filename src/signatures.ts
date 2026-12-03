@@ -19,10 +19,15 @@ export function detectSignatureTargets(pdf: PDFDocumentProxy, pageNumber: number
     result = (async () => {
       const page = await pdf.getPage(pageNumber);
       const annotations = await page.getAnnotations();
-      const signedFields = await pdf.getSignatures();
-      if (signedFields?.length) return [];
+      // pdf.js leaves fieldValue empty on every signature widget, so signed fields are told apart by the signature
+      // list: its id starts with the field's reference, and it names the field by its own (partial) name.
+      const signatures = ((await pdf.getSignatures()) ?? []) as { id?: unknown; fieldName?: unknown }[];
+      const signed = (id: string, name: unknown) => signatures.some(signature =>
+        (typeof signature.id === "string" && signature.id.startsWith(id + ":"))
+        || (typeof signature.fieldName === "string" && signature.fieldName && typeof name === "string"
+          && (name === signature.fieldName || name.endsWith("." + signature.fieldName))));
       const fields: SignatureTarget[] = annotations.filter(annotation => annotation.subtype === "Widget"
-        && annotation.fieldType === "Sig" && !annotation.fieldValue && !(annotation.fieldFlags & 1)
+        && annotation.fieldType === "Sig" && !annotation.fieldValue && !signed(annotation.id, annotation.fieldName) && !(annotation.fieldFlags & 1)
         && !(annotation.annotationFlags & 35) && annotation.rect.length === 4 && annotation.rect.every(Number.isFinite))
         .map((annotation): SignatureTarget => ({ id: annotation.id, label: annotation.alternativeText || annotation.fieldName || translateUi("Signature field"),
           fieldName: typeof annotation.fieldName === "string" && annotation.fieldName ? annotation.fieldName : undefined,
@@ -30,6 +35,8 @@ export function detectSignatureTargets(pdf: PDFDocumentProxy, pageNumber: number
             Math.min(page.view[2], annotation.rect[2]), Math.min(page.view[3], annotation.rect[3])], kind: "field" }))
         .filter(target => target.rect[2] - target.rect[0] > 4 && target.rect[3] - target.rect[1] > 4);
       if (fields.length) return fields;
+      // In a signed PDF, "signed by" text is usually a stamp already there, not a place to sign.
+      if (signatures.length) return [];
       const text = await page.getTextContent();
       return text.items.flatMap((item, index): SignatureTarget[] => {
         if (!("str" in item) || !/\b(signature|sign here|signed by)\b/i.test(item.str)
