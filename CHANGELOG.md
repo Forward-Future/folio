@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.17.0
+
+- Save several signatures or initials and choose one on a signature field or printed line. In **Select**, move, resize, or remove a signature you placed.
+- In **Organize pages**, insert pages from another PDF, rotate selected pages, or delete them. Save the result as a new copy.
+- In **Edit mode**, add an image, move it, and resize it. You can also edit Arabic text or replace a line that appears as invisible characters. Folio keeps the original visible while you type its replacement in a different font.
+- Search recognized text in scanned pages and keep that text in saved PDF copies.
+- Use ↑ and ↓ to scroll and ← and → to turn pages. In single-page scrolling mode, all four keys turn pages.
+- Advanced printing starts with the paper size for your region and remembers the size you choose. On macOS you can also print from the **File** menu.
+- On Windows, choose Folio by name in **Default apps**. Files on some virtual drives now open correctly.
+- Connect Ask AI to Gemini or a compatible custom endpoint. Folio also finds more Windows installations of Claude Code.
+- Saving just after reopening a PDF keeps your highlights and drawings. Clicking outside a text box finishes the edit.
+- Folio waits until the window is ready before checking for updates.
+
 ## 1.16.1
 
 - In **Pages**, Ctrl-click thumbnails (⌘-click on macOS) to select pages, or Shift-click for a range. Right-click a selected thumbnail to save those pages as a new PDF.
