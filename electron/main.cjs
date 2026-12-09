@@ -5,7 +5,6 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
-const { autoUpdater } = require("electron-updater");
 const ai = require("./ai.cjs");
 const { captureWebpage } = require("./webpage.cjs");
 const { guardSession, resolveDestination } = require("./network.cjs");
@@ -131,6 +130,7 @@ function logConvert(msg) {
 // on launch and every few hours, download new versions in the background, and install them on quit
 // or when the user clicks "Restart" in the update banner. Progress is shown on the home screen and
 // logged to update.log in the app's user-data folder.
+let autoUpdater = null;
 let updateReady = null;
 let updateStatus = { state: "idle" };
 let updatesEnabled = false;
@@ -150,7 +150,7 @@ function saveUpdatePreference(enabled) {
   fs.writeFileSync(filename + ".tmp", JSON.stringify({ enabled }));
   fs.renameSync(filename + ".tmp", filename);
   automaticUpdates = enabled;
-  autoUpdater.autoInstallOnAppQuit = enabled;
+  if (autoUpdater) autoUpdater.autoInstallOnAppQuit = enabled;
   if (!enabled && activeUpdate && !activeUpdate.manual) activeUpdate.token?.cancel();
   if (enabled) void checkForUpdates();
   return enabled;
@@ -174,6 +174,7 @@ async function checkForUpdates(manual = false) {
   const operation = { manual, token: null };
   activeUpdate = operation;
   try {
+    if (!autoUpdater) loadUpdater();
     const result = await autoUpdater.checkForUpdates();
     if (result?.isUpdateAvailable && NOTIFY_ONLY) {
       setUpdateStatus({ state: "available", version: result.updateInfo.version });
@@ -227,6 +228,13 @@ function setupAutoUpdate() {
     return;
   }
   updatesEnabled = true;
+  // Avoid reading the updater and its dependencies from the AppImage before the first paint.
+  win.once("ready-to-show", () => void checkForUpdates());
+  setInterval(() => void checkForUpdates(), UPDATE_INTERVAL_MS);
+}
+
+function loadUpdater() {
+  autoUpdater = require("electron-updater").autoUpdater;
   if (!app.isPackaged) autoUpdater.forceDevUpdateConfig = true; // reads dev-app-update.yml
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = automaticUpdates;
@@ -245,8 +253,6 @@ function setupAutoUpdate() {
     setUpdateStatus({ state: "error", message: String(err?.message || err).split("\n")[0] });
   });
   logUpdate(`Folio ${app.getVersion()} (${process.arch}) starting update checks`);
-  checkForUpdates();
-  setInterval(() => void checkForUpdates(), UPDATE_INTERVAL_MS);
 }
 
 function createWindow() {
