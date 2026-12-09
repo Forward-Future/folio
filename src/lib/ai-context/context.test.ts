@@ -4,7 +4,7 @@ import { OcrSession } from "../ocr/session/OcrSession";
 import { prepareDocument } from "./document";
 import { extractPage, MAX_PAGE_CHARS } from "./extraction";
 import { passages } from "./passages";
-import { estimatedTokens, planContext } from "./planner";
+import { estimatedTokens, planContext, WHOLE_DOCUMENT_PROMPTS } from "./planner";
 import { PassageIndex } from "./search";
 
 const signal = () => new AbortController().signal;
@@ -164,6 +164,45 @@ describe("chunking and retrieval", () => {
 });
 
 describe("context planning", () => {
+  it.each(WHOLE_DOCUMENT_PROMPTS)("includes document text for %s", async question => {
+    const { pdf } = fixture(["Sales rose 9% in June."]);
+    expect(await plan(pdf, question)).toMatchObject({
+      document: { scope: "summary", coverage: "full", evidence: [{ id: "S1", page: 1, text: "Sales rose 9% in June." }] },
+    });
+  });
+
+  it("uses available text when keyword search finds no matches", async () => {
+    const { pdf } = fixture(["Sales rose 9% in June."]);
+    expect(await plan(pdf, "What is this about?")).toMatchObject({
+      document: { scope: "summary", coverage: "full", evidence: [{ page: 1, text: "Sales rose 9% in June." }] },
+      notice: expect.stringContaining("No matching passages were found"),
+    });
+  });
+
+  it("keeps an unmatched question's fallback within the provider budget", async () => {
+    const { pdf } = fixture(Array.from({ length: 30 }, (_, i) => `Chapter ${i + 1}: ` + "Archival sales totals and figures. ".repeat(35)));
+    const result = await plan(pdf, "What is this about?");
+    expect(result.document).toMatchObject({ scope: "summary", coverage: "sampled" });
+    expect(result.document.evidence[0]?.page).toBe(1);
+    expect(result.document.evidence.at(-1)?.page).toBe(30);
+    expect(result.document.evidence.length).toBeLessThan(30);
+    expect(estimatedTokens({ document: result.document, messages: result.messages })).toBeLessThanOrEqual(4096 - 900 - 1024);
+    expect(result.notice).toContain("a sample of the document");
+  });
+
+  it.each(["Summarize this document", "What is this about?"])("reports a PDF without searchable text for %s", async question => {
+    const { pdf } = fixture(["", new Error("unreadable")]);
+    await expect(plan(pdf, question)).rejects.toThrow(/No searchable text was found in this PDF/);
+  });
+
+  it("does not use the fallback for a whole-document prompt with a selection", async () => {
+    const { pdf, getPage } = fixture(["Unselected text.", "Sales rose 9% in June."]);
+    expect(await plan(pdf, "What questions does this leave open?", {
+      selection: { page: 2, text: "9% in June" },
+    })).toMatchObject({ document: { scope: "selection", evidence: [{ page: 2, text: "9% in June" }] } });
+    expect(getPage).not.toHaveBeenCalled();
+  });
+
   it.each(["chatgpt", "agy", "gemini", "claude", "openrouter", "custom"] as const)("isolates selected passages for %s", async provider => {
     const { pdf, getPage } = fixture(["Do not send this", "Selected words"]);
     const result = await plan(pdf, "Explain this", { provider, selection: { page: 2, text: "Selected words" },

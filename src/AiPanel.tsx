@@ -4,7 +4,7 @@ import { Icon } from "./icons";
 import { copyText } from "./clipboard";
 import type { PDFDocumentProxy } from "./pdf";
 import { getAiHistory, saveAiHistory } from "./recent";
-import { ContextError, MAX_QUESTION, planContext, type EvidenceRegistry, type SelectedPassage } from "./lib/ai-context/planner";
+import { ContextError, MAX_QUESTION, planContext, WHOLE_DOCUMENT_PROMPTS, type EvidenceRegistry, type SelectedPassage } from "./lib/ai-context/planner";
 import { AGY_URL, CLAUDE_CODE_URL, PROVIDERS, savedGeminiMode, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL } from "./ai";
 import { Modal } from "./Dialogs";
 import { readSetting } from "./preferences";
@@ -394,7 +394,7 @@ export function AiPanel({ pdf, docId, revision, persist, docName, context, onCle
                 <p>Ask anything about <strong>{docName.replace(/\.pdf$/i, "")}</strong>, or select text in the document and choose <em>Ask AI</em>.</p>
                 <div className="suggestions">
                   {(context ? ["Explain this in simple terms", "Why does this matter?", "Summarize this passage"]
-                    : ["Summarize this document", "What are the key takeaways?", "What questions does this leave open?"]).map((q) => (
+                    : WHOLE_DOCUMENT_PROMPTS).map((q) => (
                     <button key={q} className="suggestion" onClick={() => void send(q)}>{q}</button>
                   ))}
                 </div>

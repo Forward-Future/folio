@@ -22,6 +22,8 @@ export class ContextError extends Error {}
 const MAX_SOURCES = 24;
 const MAX_NAME = 512;
 export const MAX_QUESTION = 4_000;
+export const WHOLE_DOCUMENT_PROMPTS = ["Summarize this document", "What are the key takeaways?", "What questions does this leave open?"] as const;
+const wholeDocumentQuestions = new Set<string>(WHOLE_DOCUMENT_PROMPTS.map(prompt => prompt.toLowerCase()));
 const MAX_MESSAGE = 12_000;
 const FALLBACK_WINDOW: Record<AiProvider | "agy", number> = { chatgpt: 8192, agy: 8192, gemini: 8192, claude: 8192, openrouter: 8192, custom: 4096 };
 
@@ -34,6 +36,7 @@ export function estimatedTokens(value: unknown) {
 
 function queryStrategy(question: string, selection?: SelectedPassage | null) {
   if (selection) return "selection";
+  if (wholeDocumentQuestions.has(question.trim().toLowerCase())) return "summary";
   const summary = /^(?:please\s+)?(?:(?:summari[sz]e|(?:give me\s+)?(?:an?\s+)?(?:overview|summary)\s+of)\s+(?:(?:(?:this|the)\s+)?(?:entire|whole|full)\b|(?:this|the)\s+(?:document|paper|book|article|report|pdf)\b(?!['’]s\b))|what are the (?:key|main) (?:takeaways|points)\s*\??\s*$)/i;
   return summary.test(question.trim()) ? "summary" : "targeted";
 }
@@ -77,6 +80,7 @@ export async function planContext(args: {
   }
   let candidates: Passage[];
   let exhaustive = false;
+  let fallback = false;
   if (strategy === "selection" && selection) {
     // Never index or inspect another page for this scope.
     const session = ocrSession(pdf);
@@ -91,6 +95,7 @@ export async function planContext(args: {
     exhaustive = true;
   } else {
     const { index, total, readable, partial } = await prepareDocument(pdf, signal, progress);
+    if (!readable) throw new ContextError("No searchable text was found in this PDF. If it’s a scan, wait for text recognition to finish and try again.");
     if (partial) notices.push("Some pages or parts of pages could not be searched.");
     if (readable < total) notices.push(`Searchable text was available on ${readable} of ${total} ${total === 1 ? "page" : "pages"}.`);
     if (partial || readable < total) document.coverage = "partial";
@@ -100,7 +105,13 @@ export async function planContext(args: {
       document.coverage = "partial";
       notices.push("Recognized text changed while preparing this question. Ask again for the latest text.");
     };
-    if (strategy === "summary") {
+    const matches = strategy === "targeted" ? await index.search(question, signal) : [];
+    fallback = strategy === "targeted" && !matches.length;
+    if (fallback) {
+      document.scope = "summary";
+      notices.push("No matching passages were found. Ask AI will use available document text for context.");
+    }
+    if (document.scope === "summary") {
       const pages = [...index.pages.keys()].sort((a, b) => a - b);
       candidates = pages.flatMap(number => {
         const data = index.pages.get(number);
@@ -111,23 +122,23 @@ export async function planContext(args: {
       });
       exhaustive = true;
     } else {
-      const found = await index.search(question, signal);
-      checkOcr();
-      candidates = found;
+      candidates = matches;
       if (document.coverage === "full") document.coverage = "relevant";
-      if (!found.length) notices.push("No matching passages were found in the available text.");
     }
+    checkOcr();
   }
   signal.throwIfAborted();
 
   const baseCost = estimatedTokens({ document, messages });
   const costOf = (passage: Passage) => estimatedTokens(source(passage, MAX_SOURCES)) + 1;
   let left = budget - baseCost;
-  const hadEvidence = candidates.length > 0;
+  if (!candidates.length) throw new ContextError(selection ? "No readable text was found in the selection."
+    : "No searchable text was found in this PDF. Try again after text recognition finishes.");
   if (exhaustive && (candidates.length > MAX_SOURCES || candidates.reduce((sum, candidate) => sum + costOf(candidate), 0) > left)) {
     if (strategy === "selection") throw new ContextError("This selection won’t fit in the model’s context. Select a shorter passage or choose another model.");
     if (document.coverage === "full") document.coverage = "sampled";
-    notices.push("This summary samples passages across the document. It does not cover every passage.");
+    notices.push(fallback ? "The available excerpts are a sample of the document."
+      : "This summary samples passages across the document. It does not cover every passage.");
     for (let count = Math.min(MAX_SOURCES, candidates.length); count >= 1; count--) {
       const sampled = sample(candidates, count);
       if (sampled.reduce((sum, candidate) => sum + costOf(candidate), 0) <= left) {
@@ -153,7 +164,7 @@ export async function planContext(args: {
     return source({ ...passage, text: passage.text.slice(start - passage.start, end - passage.start) }, i);
   });
   if (skipped) notices.push("Some matching passages were omitted to fit the model’s context.");
-  if ((hadEvidence || selection) && !document.evidence.length) {
+  if (!document.evidence.length) {
     throw new ContextError("The available passage won’t fit in the model’s context. Try a shorter question or choose another model.");
   }
   // Earlier replies may quote pages outside the selection.
