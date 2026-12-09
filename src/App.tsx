@@ -1347,6 +1347,19 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         setSidebar((s) => !s);
       } else if (typing || mod || e.altKey) {
         return;
+      } else if (!e.shiftKey && !e.defaultPrevented && /^Arrow(Up|Down|Left|Right)$/.test(e.key)) {
+        // The reader starts with focus on the document body, where native scrolling does nothing.
+        // Leave arrow keys to controls, text selections, and PDF annotations while editing.
+        const viewer = viewerRef.current, container = containerRef.current;
+        if (!viewer?.pdfDocument || !container || contentEditing || selection ||
+          Number(viewer.annotationEditorMode) !== AnnotationEditorType.NONE ||
+          (target !== document.body && target !== container && target !== innerRef.current) ||
+          document.querySelector('[aria-modal="true"], [role="menu"]')) return;
+        e.preventDefault();
+        if (!wheelPaging && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          container.scrollBy({ top: e.key === "ArrowDown" ? 48 : -48 });
+        } else if (e.key === "ArrowDown" || e.key === "ArrowRight") viewer.nextPage();
+        else viewer.previousPage();
       } else if (selection && tool === "select" && /^h$/i.test(e.key)) {
         e.preventDefault();
         void quickHighlight(highlightColor);

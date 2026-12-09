@@ -67,7 +67,8 @@ URL opening, webpage conversion, and Word conversion require the desktop app. Fa
   Each tab remembers its own positions, zoom, and rotation until the document closes. Use **Alt+← / Alt+→**
   (**⌥← / ⌥→** on macOS) while reading. Text fields and dialogs keep their normal editing controls.
 - **Continuous scrolling** with selectable text, previous/next controls, and a page-number field for jumping directly
-  to a page. Enable **Settings → General → Reading → Scroll one page at a time** to turn pages with the mouse wheel.
+  to a page. Use ↑ and ↓ to scroll and ← and → to turn pages. With **Settings → General → Reading → Scroll one page at a time**
+  enabled, the mouse wheel and all four arrow keys turn pages.
 - **Pages and Outline tabs:** browse page thumbnails or the PDF's existing outline/bookmarks; hide the sidebar when
   you want more reading space.
 - **Personal bookmarks:** click the ribbon beside a page number in **Pages** to save or remove a bookmark without

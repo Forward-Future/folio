@@ -1343,6 +1343,10 @@ export async function checkReaderTools(app, page, folder, shots) {
   assert.equal(await wheelSwitch.getAttribute("aria-checked"), "false");
   await wheelSwitch.click();
   await page.keyboard.press("Escape");
+  await page.locator(".viewer-container").press("ArrowDown");
+  await atPage(2);
+  await page.keyboard.press("ArrowUp");
+  await atPage(1);
   await page.locator(".viewer-container").hover();
   await page.mouse.wheel(0, 100);
   await atPage(2);

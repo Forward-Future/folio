@@ -112,6 +112,22 @@ try {
   assert.match(await page.locator(".textLayer").first().innerText(), /A short tour of Folio/);
   console.log("ok  sample rendered with a text layer");
 
+  const readingPage = page.getByLabel("Page number", { exact: true });
+  const scrollTop = () => page.locator(".viewer-container").evaluate(el => el.scrollTop);
+  await page.evaluate(() => document.activeElement.blur());
+  const initialTop = await scrollTop();
+  await page.keyboard.press("ArrowDown");
+  assert.ok(await scrollTop() > initialTop);
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await scrollTop(), initialTop);
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "2");
+  await readingPage.press("ArrowLeft");
+  assert.equal(await readingPage.inputValue(), "2", "editing a page number must not turn pages");
+  await page.locator(".viewer-container").press("ArrowLeft");
+  await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "1");
+  console.log("ok  arrow keys scroll and turn pages while reading");
+
   // The list of matching pages quotes each page's first match. The words it marks are the ones searched for,
   // also when the match sits many lines down the page. (Text with ligatures is checked at the end.)
   await page.getByRole("button", { name: /^Search/ }).click();
