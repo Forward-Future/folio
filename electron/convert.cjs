@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
+const { defaultPaper } = require("./paper.cjs");
 const { systemPowerShell } = require("./windows-powershell.cjs");
 const { MAX_DOCUMENT_BYTES, MAX_HTML_BYTES, tooLarge, readRegular, stageWord, pdfName, cachedPdf, rememberPdf } = require("./document-files.cjs");
 
@@ -113,9 +114,6 @@ function runWorker(script, serviceName, data) {
   });
 }
 
-// Most of the Americas print on Letter paper; everyone else on A4.
-const LETTER_COUNTRIES = new Set(["US", "CA", "MX", "CL", "CO", "VE", "PH", "GT", "PR", "CR", "PA", "DO", "SV", "NI", "HN"]);
-
 /** Prints the HTML file `htmlFile` (and only files from its folder: textutil's images) to a PDF. */
 async function printHtml(htmlFile) {
   // Compared as real paths: the URL Chromium asks for can spell the folder differently (a short name like
@@ -143,7 +141,7 @@ async function printHtml(htmlFile) {
   try {
     await win.loadFile(htmlFile);
     const data = await win.webContents.printToPDF({
-      pageSize: LETTER_COUNTRIES.has(app.getLocaleCountryCode()) ? "Letter" : "A4",
+      pageSize: defaultPaper(app.getLocaleCountryCode()),
       preferCSSPageSize: true, printBackground: true, generateDocumentOutline: true, generateTaggedPDF: true,
     });
     if (data.length > MAX_DOCUMENT_BYTES) throw tooLarge();

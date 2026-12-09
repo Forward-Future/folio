@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { DEFAULT_PRINT, parsePages, planSheets, overlapToPoints, overlapFromPoints, printPixels, checkPrintBudget } from "../src/printLayout.ts";
+const { defaultPaper } = createRequire(import.meta.url)("../electron/paper.cjs");
+for (const region of ["US", "ca", "HN", ""]) assert.equal(defaultPaper(region), "Letter");
+for (const region of ["DE", "gb", "BO"]) assert.equal(defaultPaper(region), "A4");
 const { validatePrintJob, printHtml } = createRequire(import.meta.url)("../electron/printing.cjs");
 assert.deepEqual(parsePages("1-3, 5, 2", 8), [1, 2, 3, 5]);
 for (const value of ["", "0", "1-99", "3-1", "1,", "1.5", "<script>"]) assert.throws(() => parsePages(value, 8));
