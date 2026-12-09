@@ -38,28 +38,37 @@ build sets `folioMacSigned`, which turns on silent updates in `electron/main.cjs
 The next `npm run release` produces a signed, notarized Mac app. Macs running an earlier, unsigned Folio still see the
 "download" prompt once; after installing the signed version, updates are automatic.
 
-## Windows: Azure Trusted Signing
+## Windows signing
 
-What it fixes: no SmartScreen "Windows protected your PC" warning (reputation builds quickly for Trusted Signing
-certificates), and Windows checks the publisher on every update.
+Use [Microsoft Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) with a
+**Public Trust** certificate for Forward Future. Smart App Control checks the code that runs inside both
+downloads. [SmartScreen can still warn about new downloads](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options)
+while they build reputation.
 
-1. In the [Azure portal](https://portal.azure.com), create a **Trusted Signing account** (Basic tier, about US$10/month)
-   in a supported region, and note its **endpoint** (for example `https://eus.codesigning.azure.net`).
-2. Complete **identity validation** (organization or individual). The validated name is the publisher Windows shows.
-3. Create a **certificate profile** of type *Public Trust*.
-4. Create an app registration (Microsoft Entra ID → App registrations), add a client secret, and give it the
-   **Trusted Signing Certificate Profile Signer** role on the Trusted Signing account.
-5. Add the secrets:
+1. Register `Microsoft.CodeSigning` in the Azure subscription. Create a Basic Artifact Signing account and
+   complete **Public** organization identity validation in the Azure portal. After approval, create a **Public
+   Trust** certificate profile. Use its regional signing endpoint.
+2. Create an Entra application with a [GitHub federated credential](https://github.com/Azure/artifact-signing-action/blob/main/docs/OIDC.md)
+   for the exact subject `repo:Forward-Future/folio:environment:release-windows`, issuer
+   `https://token.actions.githubusercontent.com` and audience `api://AzureADTokenExchange`. Grant its service
+   principal only the [Artifact Signing Certificate Profile Signer](https://learn.microsoft.com/en-us/azure/artifact-signing/tutorial-assign-roles)
+   role on that profile. The release job signs in with a short-lived token. No client secret is needed.
+3. In the protected [release-windows environment](https://github.com/Forward-Future/folio/settings/environments),
+   add the secrets below. Use the full certificate subject as Windows prints it, including `CN=`, punctuation,
+   and quotes. The installed app checks that identity on future updates.
 
    ```sh
-   gh secret set AZURE_TENANT_ID --env release-windows --repo Forward-Future/folio
-   gh secret set AZURE_CLIENT_ID --env release-windows --repo Forward-Future/folio
-   gh secret set AZURE_CLIENT_SECRET --env release-windows --repo Forward-Future/folio
-   gh secret set AZURE_SIGNING_ENDPOINT --env release-windows --repo Forward-Future/folio     # e.g. https://eus.codesigning.azure.net
-   gh secret set AZURE_SIGNING_ACCOUNT --env release-windows --repo Forward-Future/folio      # Trusted Signing account name
-   gh secret set AZURE_SIGNING_PROFILE --env release-windows --repo Forward-Future/folio      # certificate profile name
-   gh secret set AZURE_SIGNING_PUBLISHER --env release-windows --repo Forward-Future/folio    # exactly the validated publisher name
+   for key in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_SUBSCRIPTION_ID AZURE_SIGNING_ENDPOINT \
+     AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE AZURE_SIGNING_PUBLISHER; do
+     gh secret set "$key" --env release-windows --repo Forward-Future/folio
+   done
+   gh variable set WINDOWS_SIGNING_REQUIRED --body true --env release-windows --repo Forward-Future/folio
    ```
+
+4. Release with `npm run release`. Once signing is required, missing settings stop the build even if all secrets
+   disappear. The Windows job checks embedded signatures, timestamps and the publisher on the installer, portable
+   executable, app and helpers. It also checks that the update feed points to the final installer. Before closing
+   the issue, test both downloads and an installed update on Windows 11 with Smart App Control enabled.
 
 ## Linux apt signing bridge
 
