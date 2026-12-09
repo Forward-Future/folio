@@ -49,9 +49,15 @@ while they build reputation.
    complete **Public** organization identity validation in the Azure portal. After approval, create a **Public
    Trust** certificate profile. Use its regional signing endpoint.
 2. Create an Entra application with a [GitHub federated credential](https://github.com/Azure/artifact-signing-action/blob/main/docs/OIDC.md)
-   for the exact subject `repo:Forward-Future/folio:environment:release-windows`, issuer
-   `https://token.actions.githubusercontent.com` and audience `api://AzureADTokenExchange`. Grant its service
-   principal only the [Artifact Signing Certificate Profile Signer](https://learn.microsoft.com/en-us/azure/artifact-signing/tutorial-assign-roles)
+   using issuer `https://token.actions.githubusercontent.com` and audience `api://AzureADTokenExchange`.
+   Use the exact subject below. This repository uses [immutable IDs](https://docs.github.com/en/actions/reference/security/oidc),
+   so a subject with just the owner and repository names will fail.
+
+   ```sh
+   gh api repos/Forward-Future/folio/actions/oidc/customization/sub --jq '.sub_claim_prefix + ":environment:release-windows"'
+   ```
+
+   Grant its service principal only the [Artifact Signing Certificate Profile Signer](https://learn.microsoft.com/en-us/azure/artifact-signing/tutorial-assign-roles)
    role on that profile. The release job signs in with a short-lived token. No client secret is needed.
 3. In the protected [release-windows environment](https://github.com/Forward-Future/folio/settings/environments),
    add the secrets below. Use the full certificate subject as Windows prints it, including `CN=`, punctuation,
