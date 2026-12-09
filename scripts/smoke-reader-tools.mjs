@@ -1041,7 +1041,12 @@ async function checkLinkHistory(app, page, shots) {
   const link = (n, name) => page.locator(`.page[data-page-number="${n}"] .annotationLayer a[href$="#${name}"]`);
   const position = () => page.locator(".viewer-container").evaluate(el => ({ top: el.scrollTop, left: el.scrollLeft }));
   const zoom = () => page.getByTitle("Zoom", { exact: true }).innerText();
+  // Automatic zoom refits as the sidebar slides in. Use a fixed zoom so the starting
+  // position stays the same while the recorder starts and until the link is clicked.
+  await page.getByTitle("Zoom", { exact: true }).click();
+  await page.getByRole("menuitem", { name: "75%", exact: true }).click();
   await link(1, "second").waitFor();
+  assert.equal(await zoom(), "75%");
   await page.locator(".viewer-container").evaluate(el => { el.scrollTop = 50; });
   const start = await position(), startZoom = await zoom();
   const record = process.env.FOLIO_LINK_VIDEO === "1";
