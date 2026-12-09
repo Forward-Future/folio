@@ -5,8 +5,21 @@ SilentInstall silent
 Name "Folio update test"
 OutFile "${OUTFILE}"
 !include LogicLib.nsh
+!define FOLIO_SOFTWARE "Software\FolioInstallerTest-$9"
+!define INSTALL_REGISTRY_KEY "${FOLIO_SOFTWARE}\Install"
 !include "..\build\installer.nsh"
 !define APP_EXECUTABLE_FILENAME "Test Reader.exe"
+Var installMode
+Var legacyPdfMachine
+Var legacyPdfUser
+
+!macro expectValue KEY NAME VALUE CODE
+  ReadRegStr $R2 HKCU "${FOLIO_SOFTWARE}\${KEY}" "${NAME}"
+  ${If} $R2 != '${VALUE}'
+    SetErrorLevel ${CODE}
+    Goto cleanup
+  ${EndIf}
+!macroend
 
 Section
   InitPluginsDir
@@ -43,5 +56,39 @@ Section
     Quit
   ${EndIf}
   System::Call 'kernel32::CloseHandle(p $previousExeHandle)'
+  ; Keep the real file associations untouched. Exercise the installer against a disposable HKCU tree.
+  SetShellVarContext current
+  System::Call 'kernel32::GetCurrentProcessId() i.r9'
+  StrCpy $installMode "CurrentUser"
+  WriteRegStr HKCU "${FOLIO_SOFTWARE}\Classes\.pdf" "" "Other.Reader"
+  WriteRegStr HKCU "${FOLIO_SOFTWARE}\RegisteredApplications" "Other" "OtherCapabilities"
+  WriteRegStr HKCU "${FOLIO_SOFTWARE}\Classes\PDF Document\shell\open\command" "" "other.exe"
+  !insertmacro checkLegacyPdfHandler HKCU $legacyPdfUser
+  !insertmacro registerPdfHandler
+  !insertmacro expectValue "RegisteredApplications" "Folio" "${FOLIO_SOFTWARE}\Folio\Capabilities" 5
+  !insertmacro expectValue "Folio\Capabilities\FileAssociations" ".pdf" "Folio.PDF" 6
+  !insertmacro expectValue "Classes\Folio.PDF\shell\open\command" "" '"$R0" "%1"' 7
+  !insertmacro expectValue "Classes\.pdf" "" "Other.Reader" 8
+  !insertmacro unregisterPdfHandler
+  !insertmacro expectValue "RegisteredApplications" "Folio" "" 9
+  !insertmacro expectValue "Folio\Capabilities\FileAssociations" ".pdf" "" 10
+  !insertmacro expectValue "Classes\Folio.PDF\shell\open\command" "" "" 11
+  !insertmacro expectValue "Classes\.pdf" "" "Other.Reader" 12
+  !insertmacro expectValue "RegisteredApplications" "Other" "OtherCapabilities" 13
+  !insertmacro expectValue "Classes\PDF Document\shell\open\command" "" "other.exe" 14
+
+  ; An earlier Folio was selected. Simulate its uninstaller removing the handler during an upgrade.
+  WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${FOLIO_SOFTWARE}\Classes\PDF Document\shell\open\command" "" '$R0 "%1"'
+  !insertmacro checkLegacyPdfHandler HKCU $legacyPdfMachine
+  DeleteRegKey HKCU "${FOLIO_SOFTWARE}\Classes\PDF Document"
+  StrCpy $installMode "all"
+  !insertmacro registerPdfHandler
+  !insertmacro expectValue "Classes\PDF Document\shell\open\command" "" '"$R0" "%1"' 15
+  !insertmacro unregisterPdfHandler
+  !insertmacro expectValue "Classes\PDF Document\shell\open\command" "" "" 16
+
   SetErrorLevel 0
+  cleanup:
+  DeleteRegKey HKCU "${FOLIO_SOFTWARE}"
 SectionEnd

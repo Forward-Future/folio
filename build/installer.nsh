@@ -1,8 +1,60 @@
 ; Included by electron-builder's Windows installer (build/installer.nsh is its default include).
 ;
-; Word documents (.doc, .docx) get Folio in "Open with", which converts them to PDF. They're registered here rather
-; than in package.json's fileAssociations, which would also make Folio the default app and take double-click away
-; from Word.
+; Windows' Default apps and Open with should offer Folio without changing the reader the user chose.
+; Keep the PDF association in the macOS build settings only: electron-builder's Windows association
+; macro also overwrites the default value of .pdf. Linux already registers application/pdf.
+!define /ifndef FOLIO_SOFTWARE "Software"
+
+; Older installers registered a generic "PDF Document" handler. Remember whether it was ours before
+; the old uninstaller removes it, so an existing choice of that handler still works after an upgrade.
+!macro checkLegacyPdfHandler ROOT RESULT
+  ReadRegStr $0 ${ROOT} "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+  ReadRegStr $1 ${ROOT} "${FOLIO_SOFTWARE}\Classes\PDF Document\shell\open\command" ""
+  StrCpy ${RESULT} 0
+  ${If} $0 != ""
+    ${If} $1 == '$0\${APP_EXECUTABLE_FILENAME} "%1"'
+    ${OrIf} $1 == '"$0\${APP_EXECUTABLE_FILENAME}" "%1"'
+      StrCpy ${RESULT} 1
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro registerPdfHandler
+  WriteRegStr SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\Folio.PDF" "" "PDF Document"
+  WriteRegStr SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\Folio.PDF\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\Folio.PDF\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegNone SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\.pdf\OpenWithProgids" "Folio.PDF"
+  WriteRegStr SHELL_CONTEXT "${FOLIO_SOFTWARE}\Folio\Capabilities" "ApplicationName" "Folio"
+  WriteRegStr SHELL_CONTEXT "${FOLIO_SOFTWARE}\Folio\Capabilities" "ApplicationDescription" "Read, annotate, and sign PDF documents."
+  WriteRegStr SHELL_CONTEXT "${FOLIO_SOFTWARE}\Folio\Capabilities" "ApplicationIcon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr SHELL_CONTEXT "${FOLIO_SOFTWARE}\Folio\Capabilities\FileAssociations" ".pdf" "Folio.PDF"
+  WriteRegStr SHELL_CONTEXT "${FOLIO_SOFTWARE}\RegisteredApplications" "Folio" "${FOLIO_SOFTWARE}\Folio\Capabilities"
+
+  ${If} $installMode == "all"
+    StrCpy $0 $legacyPdfMachine
+  ${Else}
+    StrCpy $0 $legacyPdfUser
+  ${EndIf}
+  ${If} $0 == 1
+    WriteRegStr SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\PDF Document\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  ${EndIf}
+!macroend
+
+!macro unregisterPdfHandler
+  DeleteRegValue SHELL_CONTEXT "${FOLIO_SOFTWARE}\RegisteredApplications" "Folio"
+  DeleteRegKey SHELL_CONTEXT "${FOLIO_SOFTWARE}\Folio\Capabilities"
+  DeleteRegKey /ifempty SHELL_CONTEXT "${FOLIO_SOFTWARE}\Folio"
+  DeleteRegValue SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\.pdf\OpenWithProgids" "Folio.PDF"
+  DeleteRegKey SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\Folio.PDF"
+  ReadRegStr $0 SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\PDF Document\shell\open\command" ""
+  ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+    DeleteRegValue SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\PDF Document\shell\open\command" ""
+    DeleteRegKey /ifempty SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\PDF Document\shell\open\command"
+    DeleteRegKey /ifempty SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\PDF Document\shell\open"
+    DeleteRegKey /ifempty SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\PDF Document\shell"
+    DeleteRegKey /ifempty SHELL_CONTEXT "${FOLIO_SOFTWARE}\Classes\PDF Document"
+  ${EndIf}
+!macroend
 
 ; Restart uses --updated /S --force-run. Keep the old image from starting again while the
 ; uninstaller moves it aside. A write handle prevents execution, and sharing delete lets the
@@ -24,6 +76,10 @@
 !macroend
 
 !macro customInit
+  Var /GLOBAL legacyPdfUser
+  Var /GLOBAL legacyPdfMachine
+  !insertmacro checkLegacyPdfHandler HKCU $legacyPdfUser
+  !insertmacro checkLegacyPdfHandler HKLM $legacyPdfMachine
   ${If} ${Silent}
   ${AndIf} ${isUpdated}
   ${AndIf} ${isForceRun}
@@ -35,6 +91,8 @@
 !macroend
 
 !macro customInstall
+  !insertmacro registerPdfHandler
+  ; Word files get Open with only. Opening one in Folio converts it to a PDF.
   WriteRegStr SHELL_CONTEXT "Software\Classes\Folio.WordDocument" "" "Word Document"
   WriteRegStr SHELL_CONTEXT "Software\Classes\Folio.WordDocument\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
   WriteRegStr SHELL_CONTEXT "Software\Classes\Folio.WordDocument\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
@@ -56,6 +114,7 @@
 !macroend
 
 !macro customUnInstall
+  !insertmacro unregisterPdfHandler
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.docx\OpenWithProgids" "Folio.WordDocument"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.doc\OpenWithProgids" "Folio.WordDocument"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\Folio.WordDocument"

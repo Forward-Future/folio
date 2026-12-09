@@ -102,15 +102,6 @@
     "portable": {
       "artifactName": "Folio-Portable.exe"
     },
-    "fileAssociations": [
-      {
-        "ext": "pdf",
-        "name": "PDF Document",
-        "description": "PDF Document",
-        "role": "Viewer",
-        "icon": "build/icon.png"
-      }
-    ],
     "publish": [
       {
         "provider": "github",
@@ -159,6 +150,13 @@
       "category": "public.app-category.productivity",
       "icon": "build/icon.png",
       "fileAssociations": [
+        {
+          "ext": "pdf",
+          "name": "PDF Document",
+          "description": "PDF Document",
+          "role": "Viewer",
+          "icon": "build/icon.png"
+        },
         {
           "ext": [
             "docx",
