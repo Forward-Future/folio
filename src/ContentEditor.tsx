@@ -6,7 +6,8 @@ import type { EventBus, PDFViewer } from "./viewer";
 import type { Change, EditorReply, EditorRequest, EditTarget } from "./contentEditor.worker";
 import type { PdfChange } from "./versionHistory";
 import { ImagePlacement, type ImageDraft } from "./ImagePlacement";
-import { isArabicText, unsupportedDirection, RIGHT_TO_LEFT_MESSAGE } from "./textDirection";
+import { isCentered, lineMiddle } from "./linePlacement";
+import { isArabicText, isUnreadableText, unsupportedDirection, RIGHT_TO_LEFT_MESSAGE, UNREADABLE_MESSAGE } from "./textDirection";
 
 export interface ContentEditorHandle { finish: () => Promise<boolean>; deselect: () => boolean }
 interface Surface { page: number; host: HTMLDivElement; viewport: PageViewport }
@@ -30,7 +31,9 @@ function paperColor(surface: Surface, target: EditTarget) {
   return 'rgb(' + [r,g,b].join(" ") + ')';
 }
 
-function inputStyle(t: EditTarget, v: PageViewport, paper: string): CSSProperties {
+const UNREADABLE_LABEL = "Unreadable text";
+
+function inputStyle(t: EditTarget, v: PageViewport, paper: string, keepLineVisible: boolean) {
   const s = t.style!, [x,y] = s.origin;
   const [ox,oy] = v.convertToViewportPoint(x,y);
   const [ex,ey] = v.convertToViewportPoint(x+s.axis[0], y+s.axis[1]);
@@ -38,11 +41,19 @@ function inputStyle(t: EditTarget, v: PageViewport, paper: string): CSSPropertie
   const size = Math.max(1, Math.hypot(ux-ox,uy-oy));
   const angle = Math.atan2(ey-oy,ex-ox), box = rectangle(t,v);
   const width = Math.abs(Math.cos(angle))*box.width + Math.abs(Math.sin(angle))*box.height;
-  const anchor = s.anchor ? v.convertToViewportPoint(s.anchor[0], s.anchor[1]) : [ox,oy];
+  const centered = isCentered(t);
+  const [px,py] = centered ? lineMiddle(t) : s.anchor ?? s.origin;
+  const anchor = v.convertToViewportPoint(px, py);
+  const across = centered ? "-50%" : s.anchor ? "-100%" : "0";
+  // The page clips its editing layer. Flip the field above the baseline near the edge, even on a rotated page.
+  const belowX = anchor[0] - Math.sin(angle) * size * 1.75;
+  const belowY = anchor[1] + Math.cos(angle) * size * 1.75;
+  const fitsBelow = belowX >= 0 && belowX <= v.width && belowY >= 0 && belowY <= v.height;
+  const drop = keepLineVisible ? (fitsBelow ? 0.5 : -2.25) : -0.88;
   return { left: anchor[0], top: anchor[1], minWidth: Math.max(width+4, size), fontSize: size,
     fontFamily: s.flags & 1 ? "monospace" : s.flags & 2 ? "serif" : "sans-serif",
-    fontWeight: s.bold ? 700 : 400, fontStyle: s.flags & 64 ? "italic" : "normal", color: s.color, background: paper,
-    transform: 'rotate(' + angle + 'rad) ' + (s.anchor ? 'translate(-100%, -0.88em)' : 'translateY(-0.88em)') };
+    fontWeight: s.bold ? 700 : 400, fontStyle: s.flags & 64 ? "italic" : "normal", color: s.color, background: paper, textAlign: centered ? "center" : undefined,
+    transform: `rotate(${angle}rad) translate(${across}, ${drop}em)` } satisfies CSSProperties;
 }
 
 export function ContentEditor({ ref, nextSelection, pdf, viewer, bus, snapshot, apply, onDirty, imageDraft, setImageDraft }: {
@@ -67,7 +78,8 @@ export function ContentEditor({ ref, nextSelection, pdf, viewer, bus, snapshot, 
   draftRef.current = imageDraft;
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
-  const modified = selected?.target.kind === "text" && value !== selected.target.label;
+  const unreadable = selected?.target.kind === "text" && isUnreadableText(selected.target.label);
+  const modified = selected?.target.kind === "text" && (unreadable ? value.trim() !== "" : value !== selected.target.label);
   const dirty = !!modified || !!imageDraft || busy;
   useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
 
@@ -144,7 +156,7 @@ export function ContentEditor({ ref, nextSelection, pdf, viewer, bus, snapshot, 
           w.postMessage({ page, change, snapshot: data } satisfies EditorRequest);
         });
         const detail: PdfChange = change.kind === "text"
-          ? { kind: "text", page, before: selected!.target.label, after: change.text }
+          ? { kind: "text", page, before: unreadable ? UNREADABLE_LABEL : selected!.target.label, after: change.text }
           : { kind: "image", page, fileName: change.file.name, inserted: change.kind === "insertImage" };
         return worker.current === w && await apply(result, detail);
       } catch (e) {
@@ -173,8 +185,9 @@ export function ContentEditor({ ref, nextSelection, pdf, viewer, bus, snapshot, 
       selectedRef.current = null; setSelected(null); setError(RIGHT_TO_LEFT_MESSAGE);
       return;
     }
-    setError(""); setValue(target.label); setSelected({ page: s.page, target, paper: target.style ? paperColor(s,target) : "" });
-    if (!target.style || target.fitted || isArabicText(target.label)) return;
+    const startsEmpty = isUnreadableText(target.label);
+    setError(""); setValue(startsEmpty ? "" : target.label); setSelected({ page: s.page, target, paper: target.style ? paperColor(s,target) : "" });
+    if (!target.style || target.fitted || startsEmpty || isArabicText(target.label)) return;
     // Use the same embedded or system font as the page renderer while the caret is visible.
     const origin = target.style.origin;
     void pdf.getPage(s.page).then(async page => {
@@ -221,7 +234,7 @@ export function ContentEditor({ ref, nextSelection, pdf, viewer, bus, snapshot, 
     {surfaces.map(s => createPortal(<>
       {(targets.get(s.page) ?? []).map(t => <button key={t.index} type="button" className="folio-content-target"
         data-kind={t.kind} data-locked={t.kind === "text" && unsupportedDirection(t.label) ? "" : undefined}
-        aria-label={t.label} aria-pressed={selected?.page === s.page && selected.target === t}
+        aria-label={isUnreadableText(t.label) ? UNREADABLE_LABEL : t.label} aria-pressed={selected?.page === s.page && selected.target === t}
         disabled={busy || !!imageDraft} style={rectangle(t,s.viewport)} onClick={() => pick(s,t)}
         onPointerDown={e => {
           if (!modified || e.button !== 0) return;
@@ -231,10 +244,11 @@ export function ContentEditor({ ref, nextSelection, pdf, viewer, bus, snapshot, 
         }} />)}
       {imageDraft?.page === s.page && <ImagePlacement draft={imageDraft} viewport={s.viewport} onChange={setImageDraft} disabled={busy} />}
       {selected?.page === s.page && (selected.target.kind === "text" ? <>
-        <div className="folio-old-text" style={{ ...rectangle(selected.target,s.viewport), background: selected.paper }} />
+        {!unreadable && <div className="folio-old-text" style={{ ...rectangle(selected.target,s.viewport), background: selected.paper }} />}
         <input ref={input} className="folio-inline-text" dir="auto" aria-label="Edit text on page" maxLength={32767}
-          style={{ ...inputStyle(selected.target,s.viewport,selected.paper),
-            ...(selected.target.fitted || isArabicText(selected.target.label) || isArabicText(value)
+          placeholder={unreadable ? "New text" : undefined}
+          style={{ ...inputStyle(selected.target,s.viewport,selected.paper, unreadable),
+            ...(unreadable || selected.target.fitted || isArabicText(selected.target.label) || isArabicText(value)
               ? { fontFamily: "FolioArabic, sans-serif" } : face?.target === selected.target ? { fontFamily: face.family } : {}) }} value={value} readOnly={busy}
           onChange={e => { setValue(e.target.value); setError(""); }}
           onKeyDown={e => {
@@ -255,7 +269,7 @@ export function ContentEditor({ ref, nextSelection, pdf, viewer, bus, snapshot, 
       <button type="button" className="btn" disabled={busy} onClick={() => { setImageDraft(null); setError(""); }}>Cancel</button>
       <button type="button" className="btn primary" disabled={busy} onClick={() => void finish()}>Place image</button>
     </div>}
-    <div className="folio-edit-status" role={error ? "alert" : "status"}>{error || (busy ? "Applying edit…" :
+    <div className="folio-edit-status" role={error ? "alert" : "status"}>{error || (busy ? "Applying edit…" : unreadable ? UNREADABLE_MESSAGE :
       !imageDraft && surfaces.length > 0 && surfaces.every(s => targets.get(s.page)?.length === 0) ? "No editable text or images on this page." : "")}</div>
   </>;
 }
