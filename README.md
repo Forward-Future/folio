@@ -260,8 +260,8 @@ On macOS, use `⌘` wherever this table says `Ctrl`. Press `?` with a document o
 - Automatic OCR reads scanned pages on your device using the scan languages selected in Settings. Recognized text becomes available for selection,
   document search and Ask AI. Saving a copy adds a searchable text layer when the file can safely be rewritten.
   Pages whose text the export font cannot represent stay available for recognition when reopened.
-- Ask AI uses extracted text, not page images, and includes up to about 400,000 characters of document text. Long
-  documents may be truncated; AI answers can be wrong, so check the cited pages.
+- Ask AI searches extracted PDF text locally and sends relevant excerpts. If some pages could not be searched,
+  Folio reports the limit. Check the cited pages to verify the answer.
 - Folio opens PDFs up to 300 MiB and 10,000 pages. Webpage conversion uses a separate session, so pages behind a
   login may not load. Desktop URL imports need a direct connection or an HTTP(S) system proxy that accepts
   numeric-address tunnels. Local-network access requires approval for the requested origin.
@@ -286,11 +286,11 @@ Then pick a provider at the top of the panel:
   [Gemini API key](https://aistudio.google.com/apikey). For Antigravity, install `agy`, sign in once in a terminal, then
   click **Check again** in Folio and pick any model available on your plan. To use a Gemini API key instead, switch
   **Connection** to **API key** under **Settings → Ask AI**, verify your key, and pick a model. Google bills API-key
-  usage directly. For API-key passage questions Folio sends the selected passage, page number, filename and conversation.
+  usage directly.
 - **OpenRouter:** under **Settings → Ask AI**, choose OpenRouter and verify your [OpenRouter API key](https://openrouter.ai/settings/keys).
   Search the text models or enter a model ID. OpenRouter bills your key. Reopen this section to check the connection,
   replace the key, or remove it. If a model's context is too small for a document, choose a larger model or ask about
-  a selected passage. For passage questions Folio sends the selected passage, page number, filename and conversation.
+  a selected passage.
 - **Custom endpoint:** under **Settings → Ask AI**, choose Custom endpoint and enter the base URL of any server that
   accepts OpenAI-style Chat Completions (for example `https://api.example.com/v1`, or `http://localhost:11434/v1` for
   Ollama), plus its API key if it needs one. Then pick a model from the server's list or enter a model ID. The address
@@ -312,10 +312,10 @@ network requests only to:
 - open a link you give it (a webpage is loaded in a hidden, sandboxed window with its own temporary session, so no
   cookies or sign-ins are shared, and every permission is denied; its scripts run while it loads, as in any browser,
   and it's then printed to PDF), and
-- answer a question you ask in **Ask AI**. Only then, the document's text (up to about 400,000 characters), any passage
-  you selected, and the conversation go to the provider you chose: OpenAI for ChatGPT, Anthropic through your
-  installed Claude Code, Google for Gemini (directly or through your installed Antigravity CLI), OpenRouter and the provider serving your chosen OpenRouter model, or the custom endpoint you
-  entered. Their privacy terms apply to that data.
+- answer a question you ask in **Ask AI**. Only then, the filename, relevant excerpts, and any recent conversation turns
+  used for context go to the provider you chose: OpenAI for ChatGPT, Anthropic through your installed Claude Code,
+  Google for Gemini (directly or through your installed Antigravity CLI), OpenRouter and the provider serving your
+  chosen OpenRouter model, or the custom endpoint you entered. Their privacy terms apply to that data.
 
 Folio stores a Gemini API key, an OpenRouter key, or a custom endpoint's key only with operating-system credential protection. If secure storage is unavailable,
 enable or unlock your system key store to connect. For ChatGPT, Folio stores its sign-in tokens in its data folder (below, under `ai`), encrypted with the system's

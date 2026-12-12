@@ -8,7 +8,8 @@ const { createGemini, validModel } = require("../electron/gemini.cjs");
 const key = "test-only-gemini-key";
 const question = {
   model: "gemini-2.5-flash",
-  document: { name: "Example.pdf", text: "[Page 1] A sample", truncated: false, recognized: false },
+  document: { name: "Example.pdf", totalPages: 2, scope: "targeted", coverage: "relevant",
+    evidence: [{ id: "S1", page: 1, text: "A sample", recognized: false }] },
   messages: [{ role: "user", content: "What is the topic?" }],
 };
 const flashModel = {
@@ -154,16 +155,14 @@ test("answers stream text while skipping thoughts, merge consecutive user turns,
   assert.match(sent[0].systemInstruction.parts[0].text, /untrusted data/);
   // Document payload and first user message are merged into one user turn so roles alternate cleanly.
   assert.deepEqual(sent[0].contents.map(c => c.role), ["user", "model", "user"]);
-  assert.equal(JSON.parse(sent[0].contents[0].parts[0].text).document.text, question.document.text);
+  assert.deepEqual(JSON.parse(sent[0].contents[0].parts[0].text).document, question.document);
   assert.equal(sent[0].contents[0].parts[1].text, "First question");
   assert.equal(sent[0].contents[1].parts[0].text, "First answer");
   assert.equal(sent[0].contents[2].parts[0].text, "Follow up");
 
-  const large = { ...question, document: { ...question.document, truncated: true, recognized: true } };
-  await assert.rejects(gemini.ask(large, () => {}, signal), /whole-document limit/);
-  assert.equal(sent.length, 1);
-  await gemini.ask({ ...large, messages: [{ ...question.messages[0], context: { text: "Excerpt", page: 2 } }] }, () => {}, signal);
-  assert.equal(JSON.parse(sent[1].contents[0].parts[0].text).document.text, "[Page 2]\nExcerpt");
+  const evidence = [{ id: "S1", page: 2, text: "Excerpt", recognized: true }];
+  await gemini.ask({ ...question, document: { ...question.document, scope: "selection", coverage: "full", evidence } }, () => {}, signal);
+  assert.deepEqual(JSON.parse(sent[1].contents[0].parts[0].text).document.evidence, evidence);
   assert.match(sent[1].systemInstruction.parts[0].text, /recognition errors/);
   assert.doesNotMatch(JSON.stringify(sent[1]), /A sample/);
 });
