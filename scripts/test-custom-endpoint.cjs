@@ -7,7 +7,8 @@ const { createCustomEndpoint, endpointAddress } = require("../electron/custom-en
 
 const key = "test-only-example-key";
 const base = "https://llm.example.test/v1";
-const question = { model: "sample-model", document: { name: "Example.pdf", text: "[Page 1] A sample", truncated: false },
+const question = { model: "sample-model", document: { name: "Example.pdf", totalPages: 2, scope: "targeted", coverage: "relevant",
+  evidence: [{ id: "S1", page: 1, text: "A sample", recognized: false }] },
   messages: [{ role: "user", content: "What is the topic?" }] };
 // Public names resolve to a public address; "localhost", "*.lan" and 192.168.* count as local, as network.cjs decides.
 // mixed.lan resolves to one local and one public address.
@@ -189,10 +190,9 @@ test("answers stream from the configured address, and selection questions omit o
   assert.equal(sent[0].stream, true);
   assert.equal(sent[0].plugins, undefined);
   assert.match(sent[0].messages[0].content, /untrusted data/);
-  const large = { ...question, document: { ...question.document, truncated: true, recognized: true } };
-  await assert.rejects(endpoint.ask(large, () => {}, signal), /whole-document limit/);
-  await endpoint.ask({ ...large, messages: [{ ...question.messages[0], context: { text: "Excerpt", page: 2 } }] }, () => {}, signal);
-  assert.equal(JSON.parse(sent[1].messages[1].content).document.text, "[Page 2]\nExcerpt");
+  const evidence = [{ id: "S1", page: 2, text: "Excerpt", recognized: true }];
+  await endpoint.ask({ ...question, document: { ...question.document, scope: "selection", coverage: "full", evidence } }, () => {}, signal);
+  assert.deepEqual(JSON.parse(sent[1].messages[1].content).document.evidence, evidence);
   assert.match(sent[1].messages[0].content, /recognition errors/);
   assert.doesNotMatch(JSON.stringify(sent[1]), /A sample/);
   await assert.rejects(endpoint.ask({ ...question, model: "has space" }, () => {}, signal), /Choose a model/);

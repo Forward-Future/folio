@@ -6,7 +6,8 @@ const path = require("node:path");
 const { createOpenRouter } = require("../electron/openrouter.cjs");
 
 const key = "test-only-example-key";
-const question = { model: "fixture/reader", document: { name: "Example.pdf", text: "[Page 1] A sample", truncated: false },
+const question = { model: "fixture/reader", document: { name: "Example.pdf", totalPages: 2, scope: "targeted", coverage: "relevant",
+  evidence: [{ id: "S1", page: 1, text: "A sample", recognized: false }] },
   messages: [{ role: "user", content: "What is the topic?" }] };
 const model = { id: question.model, name: "Reader", context_length: 8192,
   architecture: { input_modalities: ["text"], output_modalities: ["text"] } };
@@ -71,7 +72,7 @@ function stream(...pieces) {
   } }));
 }
 
-test("answers stream page-marked content, selection questions omit other pages, and context overflow stays explicit", async t => {
+test("answers stream evidence citations and selection questions omit other pages", async t => {
   const { router, net } = fixture(t);
   await router.save(key);
   const sent = [];
@@ -79,19 +80,17 @@ test("answers stream page-marked content, selection questions omit other pages, 
     assert.equal(url, "https://openrouter.ai/api/v1/chat/completions");
     sent.push(JSON.parse(options.body));
     return stream(": comment\r\n\r", "\ndata: {\"choices\":[{\"delta\":{\"content\":\"Read \"}}]}\r\n\r",
-      "\ndata: {\"choices\":[{\"delta\":{\"content\":\"(p. 1)\"},\"finish_reason\":\"stop\"}]}\n\n", "data: [DONE]\n\n");
+      "\ndata: {\"choices\":[{\"delta\":{\"content\":\"[S1]\"},\"finish_reason\":\"stop\"}]}\n\n", "data: [DONE]\n\n");
   };
   const received = [], signal = new AbortController().signal;
   await router.ask(question, text => received.push(text), signal);
-  assert.deepEqual(received, ["Read ", "(p. 1)"]);
-  assert.equal(JSON.parse(sent[0].messages[1].content).document.text, question.document.text);
+  assert.deepEqual(received, ["Read ", "[S1]"]);
+  assert.deepEqual(JSON.parse(sent[0].messages[1].content).document, question.document);
   assert.match(sent[0].messages[0].content, /untrusted data/);
   assert.deepEqual(sent[0].plugins, [{ id: "context-compression", enabled: false }]);
-  const large = { ...question, document: { ...question.document, truncated: true, recognized: true } };
-  await assert.rejects(router.ask(large, () => {}, signal), /whole-document limit/);
-  assert.equal(sent.length, 1);
-  await router.ask({ ...large, messages: [{ ...question.messages[0], context: { text: "Excerpt", page: 2 } }] }, () => {}, signal);
-  assert.equal(JSON.parse(sent[1].messages[1].content).document.text, "[Page 2]\nExcerpt");
+  const evidence = [{ id: "S1", page: 2, text: "Excerpt", recognized: true }];
+  await router.ask({ ...question, document: { ...question.document, scope: "selection", coverage: "full", evidence } }, () => {}, signal);
+  assert.deepEqual(JSON.parse(sent[1].messages[1].content).document.evidence, evidence);
   assert.match(sent[1].messages[0].content, /recognition errors/);
   assert.doesNotMatch(JSON.stringify(sent[1]), /A sample/);
 });

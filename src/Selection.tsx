@@ -17,6 +17,21 @@ export interface SelectionInfo {
 
 const POPOVER_H = 86;
 
+/** Clip the selection to each rendered text layer so Ask AI can cite the correct page. */
+export function selectedPages(range: Range, container: HTMLElement) {
+  return Array.from(container.querySelectorAll<HTMLElement>(".page[data-page-number] .textLayer")).flatMap(layer => {
+    if (!range.intersectsNode(layer)) return [];
+    const page = Number(layer.closest<HTMLElement>(".page")?.dataset.pageNumber);
+    if (!Number.isSafeInteger(page) || page < 1) return [];
+    const clipped = document.createRange();
+    clipped.selectNodeContents(layer);
+    if (layer.contains(range.startContainer)) clipped.setStart(range.startContainer, range.startOffset);
+    if (layer.contains(range.endContainer)) clipped.setEnd(range.endContainer, range.endOffset);
+    const text = clipped.toString().replace(/\s+/gu, " ").trim();
+    return text ? [{ page, text }] : [];
+  });
+}
+
 /** Tracks the reader's text selection inside the document (hidden while the mouse is still dragging). */
 export function useTextSelection(container: HTMLElement | null, enabled: boolean, pdf: PDFDocumentProxy | undefined) {
   const [info, setInfo] = useState<(SelectionInfo & { pdf: PDFDocumentProxy }) | null>(null);

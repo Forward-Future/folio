@@ -4,8 +4,11 @@ import { PDFDocument } from "pdf-lib";
 // Use only a synthetic PDF, key, and local responses. The production IPC, stream reader and citations run as usual.
 export async function checkOpenRouter(app, page) {
   const pdf = await PDFDocument.create();
-  pdf.addPage([480, 520]).drawText("Field notes", { x: 38, y: 435, size: 28 });
-  pdf.addPage([480, 520]).drawText("Terns nest along the coast.", { x: 38, y: 435, size: 20 });
+  const filler = Array(40).fill("Archival manifest: manuscript inventory, donations and ledgers.").join("\n");
+  for (let i = 0; i < 170; i++) pdf.addPage([480, 520]).drawText(filler, { x: 24, y: 500, size: 8, lineHeight: 10 });
+  assert.ok(filler.length * 170 > 400_000);
+  pdf.addPage([480, 520]).drawText("The quasar relay shutdown code is CEDAR-74.", { x: 30, y: 435, size: 18 });
+  pdf.addPage();
   const bytes = Buffer.from(await pdf.save()).toString("base64");
   await app.evaluate(({ webContents, net, safeStorage }, bytes) => {
     const target = webContents.getAllWebContents().find(c => c.getURL().startsWith("app://folio/"));
@@ -33,8 +36,8 @@ export async function checkOpenRouter(app, page) {
       if (state.hold) return new Response(new ReadableStream({ start(controller) {
         options.signal.addEventListener("abort", () => { state.cancelled = true; controller.error(new Error("Stopped")); }, { once: true });
       } }));
-      return new Response('data: {"choices":[{"delta":{"content":"Terns nest along the coast "}}]}\n\n'
-        + 'data: {"choices":[{"delta":{"content":"(p. 2)."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      return new Response('data: {"choices":[{"delta":{"content":"The shutdown code is CEDAR-74 [S"}}]}\n\n'
+        + 'data: {"choices":[{"delta":{"content":"1]. [S99] (p. 1)"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
     };
     state.restore = () => { net.fetch = fetch; Object.assign(safeStorage, original); };
     target.send("folio:open-file", { name: "Field notes.pdf", data: Buffer.from(bytes, "base64") });
@@ -56,13 +59,21 @@ export async function checkOpenRouter(app, page) {
     await settings.getByRole("button", { name: /Sample Reader/ }).click();
     assert.deepEqual(await app.evaluate(() => globalThis.routerTest.calls), ["/api/v1/key", "/api/v1/models"]);
     await settings.getByRole("button", { name: "Close" }).click();
-    await panel.getByRole("textbox").fill("Where do terns nest?");
+    await panel.getByRole("textbox").fill("What is the quasar relay shutdown code?");
     await panel.getByRole("button", { name: "Send", exact: true }).click();
-    await panel.getByRole("button", { name: "(p. 2)" }).click();
-    await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "2");
+    const reference = panel.getByRole("button", { name: "[S1 · p. 171]" });
+    await reference.waitFor({ timeout: 60_000 });
+    await panel.getByText(/Searchable text was available on 171 of 172 pages/).waitFor();
+    await reference.focus();
+    await reference.press("Enter");
+    await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "171");
+    assert.equal(await panel.getByRole("button", { name: /S99|p\. 1\)/ }).count(), 0);
     const request = await app.evaluate(() => globalThis.routerTest.request);
     assert.equal(request.model, "sample/reader");
-    assert.match(JSON.parse(request.messages[1].content).document.text, /\[Page 2\]/);
+    assert.deepEqual(JSON.parse(request.messages[1].content).document.evidence, [
+      { id: "S1", page: 171, text: "The quasar relay shutdown code is CEDAR-74.", recognized: false },
+    ]);
+    assert.doesNotMatch(JSON.stringify(request), /Archival manifest/);
     await app.evaluate(() => { globalThis.routerTest.hold = true; });
     await panel.getByRole("textbox").fill("Continue");
     await panel.getByRole("button", { name: "Send", exact: true }).click();
@@ -72,7 +83,7 @@ export async function checkOpenRouter(app, page) {
     assert.ok(await app.evaluate(() => globalThis.routerTest.cancelled));
     await provider.selectOption("claude");
     await provider.selectOption("openrouter");
-    await panel.getByText("Where do terns nest?").waitFor();
+    await panel.getByText("What is the quasar relay shutdown code?").waitFor();
     await panel.getByRole("button", { name: "sample/reader", exact: true }).click();
     await settings.getByRole("button", { name: "Change model" }).click();
     await filter.fill("custom/private");
