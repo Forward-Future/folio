@@ -13,6 +13,17 @@ Var installMode
 Var legacyPdfMachine
 Var legacyPdfUser
 
+; Use the real finish callback, but never open Settings from the test.
+!ifndef MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+  !error "The Default apps option must start unchecked."
+!endif
+!macro rejectLaunch OUT FILE VERB ARGS
+  SetErrorLevel 17
+  Quit
+!macroend
+!define StdUtils.ExecShellAsUser "!insertmacro rejectLaunch"
+!insertmacro customHeader
+
 !macro expectValue KEY NAME VALUE CODE
   ReadRegStr $R2 HKCU "${FOLIO_SOFTWARE}\${KEY}" "${NAME}"
   ${If} $R2 != '${VALUE}'
@@ -22,6 +33,20 @@ Var legacyPdfUser
 !macroend
 
 Section
+  Call "${MUI_FINISHPAGE_SHOWREADME_FUNCTION}"
+  StrCpy $installMode "CurrentUser"
+  !insertmacro defaultAppsLink $0
+  ${If} $0 != "ms-settings:defaultapps?registeredAppUser=Folio"
+    SetErrorLevel 18
+    Quit
+  ${EndIf}
+  StrCpy $installMode "all"
+  !insertmacro defaultAppsLink $0
+  ${If} $0 != "ms-settings:defaultapps?registeredAppMachine=Folio"
+    SetErrorLevel 19
+    Quit
+  ${EndIf}
+
   InitPluginsDir
   StrCpy $INSTDIR "$PLUGINSDIR\Installed Reader"
   CreateDirectory "$INSTDIR"

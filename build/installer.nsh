@@ -5,6 +5,34 @@
 ; macro also overwrites the default value of .pdf. Linux already registers application/pdf.
 !define /ifndef FOLIO_SOFTWARE "Software"
 
+; MUI's optional second checkbox leaves electron-builder's Run Folio option intact.
+; Windows requires the reader to confirm their choice in Settings.
+!ifndef BUILD_UNINSTALLER
+!ifndef ONE_CLICK
+  !define MUI_FINISHPAGE_SHOWREADME
+  !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+  !define MUI_FINISHPAGE_SHOWREADME_TEXT "Set Folio as my default PDF reader in Settings"
+  !define MUI_FINISHPAGE_SHOWREADME_FUNCTION "OpenFolioDefaultApps"
+
+  !macro defaultAppsLink OUT
+    ${If} $installMode == "all"
+      StrCpy ${OUT} "ms-settings:defaultapps?registeredAppMachine=Folio"
+    ${Else}
+      StrCpy ${OUT} "ms-settings:defaultapps?registeredAppUser=Folio"
+    ${EndIf}
+  !macroend
+
+  !macro customHeader
+    Function OpenFolioDefaultApps
+      ${IfNot} ${Silent}
+        !insertmacro defaultAppsLink $1
+        ${StdUtils.ExecShellAsUser} $0 "$1" "open" ""
+      ${EndIf}
+    FunctionEnd
+  !macroend
+!endif
+!endif
+
 ; Older installers registered a generic "PDF Document" handler. Remember whether it was ours before
 ; the old uninstaller removes it, so an existing choice of that handler still works after an upgrade.
 !macro checkLegacyPdfHandler ROOT RESULT
