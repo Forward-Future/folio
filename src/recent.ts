@@ -210,6 +210,7 @@ export interface StoredMark {
   id: string;
   type: "highlight" | "ink" | "freetext";
   shape?: import("./shapes").Shape;
+  filled?: boolean;
   page: number; // 0-based
   text: string;
   note: string;

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkDrawing } from "./smoke-drawing.mjs";
 import { checkImageInsertion } from "./smoke-image-insertion.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -1348,6 +1349,61 @@ export async function checkReaderTools(app, page, folder, shots) {
   assert.equal(await wheelSwitch.getAttribute("aria-checked"), "false");
   await wheelSwitch.click();
   await page.keyboard.press("Escape");
+  const reader = page.locator(".viewer-container");
+  const chooseZoom = async name => {
+    await page.getByTitle("Zoom", { exact: true }).click();
+    await page.getByRole("menuitem", { name, exact: true }).click();
+  };
+  const position = () => reader.evaluate(el => ({
+    top: el.scrollTop, left: el.scrollLeft, remaining: el.scrollHeight - el.clientHeight - el.scrollTop,
+    page: el.querySelector(".page").dataset.pageNumber,
+  }));
+  await chooseZoom("300%");
+  await reader.evaluate(el => el.scrollTo(0, 0));
+  await reader.press("ArrowDown");
+  const firstStep = await position();
+  assert.equal(firstStep.page, "1");
+  assert.ok(firstStep.top > 0);
+  await wheel({ deltaY: 3, deltaMode: 1 });
+  const afterWheel = await position();
+  assert.equal(afterWheel.page, "1");
+  assert.ok(afterWheel.top > firstStep.top);
+
+  const frame = await reader.boundingBox();
+  const x = frame.x + frame.width / 2, y = frame.y + frame.height / 2;
+  await page.mouse.move(x, y);
+  await page.keyboard.down("Space");
+  await page.mouse.down();
+  await page.mouse.move(x - 100, y - 70, { steps: 3 });
+  await page.mouse.up();
+  await page.keyboard.up("Space");
+  const panned = await position();
+  assert.ok(panned.left > afterWheel.left && panned.top > afterWheel.top);
+  assert.equal(panned.page, "1");
+  assert.equal(await reader.getAttribute("data-hand-pan"), null);
+  assert.equal(await page.evaluate(() => document.getSelection().isCollapsed), true);
+
+  // Moving to an edge stops there, even with trackpad momentum. A fresh input turns.
+  await reader.evaluate(el => {
+    el.scrollTop = el.scrollHeight - el.clientHeight - 10;
+    for (const deltaY of [6, 10, 25, 100, 8]) el.dispatchEvent(new WheelEvent("wheel", { deltaY, cancelable: true }));
+  });
+  const lastStep = await position();
+  assert.equal(lastStep.page, "1");
+  assert.ok(lastStep.remaining <= 1);
+  await page.keyboard.press("ArrowDown");
+  await atPage(2);
+  assert.ok((await position()).top < 60);
+  await page.keyboard.press("ArrowUp");
+  await atPage(1);
+  assert.ok((await position()).remaining <= 1, "backward turns land at the bottom");
+  await wheel({ deltaY: -3, deltaMode: 1 });
+  assert.ok((await position()).remaining > 1);
+  await atPage(1);
+  console.log("ok  arrow keys and wheel reach each page edge, and Space-drag pans without selecting text");
+
+  // The reader still turns immediately when a whole page fits, despite the toolbar padding.
+  await chooseZoom("Fit page");
   await page.locator(".viewer-container").press("ArrowDown");
   await atPage(2);
   await page.keyboard.press("ArrowUp");
@@ -1597,4 +1653,5 @@ export async function checkReaderTools(app, page, folder, shots) {
   await checkPageExport(app, page, folder, shots);
   await checkOrganizePages(app, page, folder, shots);
   await checkPenDrawing(app, page, folder, shots);
+  await checkDrawing(app, page, folder, shots, captureDownload);
 }

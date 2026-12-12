@@ -1,0 +1,9 @@
+.viewer-container[data-hand-pan] {
+  cursor: grab;
+}
+.viewer-container[data-hand-pan="dragging"] {
+  cursor: grabbing;
+}
+.viewer-container[data-hand-pan] * {
+  cursor: inherit !important;
+}
