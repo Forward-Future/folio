@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.18.0
+
+- In single-page mode, the wheel and ↑ and ↓ scroll to the edge of tall pages before turning. Hold **Space** and drag to pan.
+- In **Settings → General**, choose whether to reopen the last PDF or hide the bottom toolbar while reading.
+- Drag a text box you added with **Select**. Undo and redo keep its color and position.
+- **Draw** now has an eraser for pen strokes and optional fills for rectangles and ovals. Fills leave the underlying text and images in the PDF. Never use them for redaction.
+- Draw several strokes in a row in PDF dark mode and choose from five lighter highlight colors.
+- Signature photos are better at keeping ink and removing shadows on the paper.
+- Edit mode uses a system font for Korean lines and checks spaces and punctuation against the reader.
+- Windows setup can open **Default apps** so you can choose Folio as your PDF reader.
+
 ## 1.17.0
 
 - Save several signatures or initials and choose one on a signature field or printed line. In **Select**, move, resize, or remove a signature you placed.

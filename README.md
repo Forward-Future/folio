@@ -24,6 +24,8 @@ install on Windows? **Folio-Portable.exe** on the release page runs as-is (it do
 Folio's builds aren't signed with paid developer certificates yet, so the first launch needs one extra step:
 
 - **Windows:** if SmartScreen warns, choose **More info → Run anyway**.
+  The optional checkbox at the end of setup opens **Default apps** so you can choose Folio for PDFs.
+  Leaving it unchecked keeps your current reader.
 - **macOS:** open the DMG and drag Folio to Applications. The first time you open it, macOS says it can't verify the
   developer: click **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
 - **Linux (.deb):** `sudo apt install ./Folio-linux-amd64.deb`, then open Folio from your applications menu. The
@@ -68,7 +70,8 @@ URL opening, webpage conversion, and Word conversion require the desktop app. Fa
   (**⌥← / ⌥→** on macOS) while reading. Text fields and dialogs keep their normal editing controls.
 - **Continuous scrolling** with selectable text, previous/next controls, and a page-number field for jumping directly
   to a page. Use ↑ and ↓ to scroll and ← and → to turn pages. With **Settings → General → Reading → Scroll one page at a time**
-  enabled, the mouse wheel and all four arrow keys turn pages.
+  enabled, use the wheel or ↑ and ↓ to scroll through a tall page. At the edge, scroll again to turn the page.
+  Pages that fit turn immediately. Hold **Space** and drag to pan a zoomed page in any direction.
 - **Pages and Outline tabs:** browse page thumbnails or the PDF's existing outline/bookmarks; hide the sidebar when
   you want more reading space.
 - **Personal bookmarks:** click the ribbon beside a page number in **Pages** to save or remove a bookmark without
@@ -85,7 +88,9 @@ URL opening, webpage conversion, and Word conversion require the desktop app. Fa
   and match counts, and move between matches with `Enter` / `Shift+Enter`.
 - **Flexible views:** fit to width, fit to page, automatic sizing, preset zoom levels, zoom buttons, `Ctrl+wheel` /
   trackpad pinch, two-page spreads, and page rotation.
-- **Focus mode:** press `F` for distraction-free, fullscreen reading; press `Esc` to return.
+- **Focus mode:** press `F` for distraction-free, fullscreen reading. Press `Esc` to return.
+  To hide just the page controls, turn on **Settings → General → Reading → Hide bottom toolbar**.
+  Move the pointer over the toolbar or use Tab to bring it back.
 - **Light and dark themes**, plus an independent **⋯ → PDF dark mode** setting that dims bright pages while keeping
   photos and figures in their original colors, including in thumbnails. Both settings survive restarts.
 
@@ -111,7 +116,7 @@ The editor works with unsigned, unencrypted PDFs.
   size of any packs to download. Folio keeps them on this device for offline use and re-reads open scans.
   The page you jump to gets priority. A message above the page controls shows when text is still being prepared.
   Once it clears, drag across the words to copy, highlight, or ask about a passage. Recognition runs offline.
-- **One-click highlights:** select text, then choose yellow, green, blue, pink, or red from the selection toolbar;
+- **One-click highlights:** select text, then choose a color or its lighter shade from the selection toolbar.
   `H` applies the current highlight color.
 - Choose **Highlight** in the toolbar to mark each passage in the current color as soon as you select it.
   Choose **Done** or press `Esc` to return to reading.
@@ -120,9 +125,13 @@ The editor works with unsigned, unencrypted PDFs.
 - **Edit existing highlights:** click one to recolor it, edit its note, ask AI about the passage, or remove it.
 - **Draw on a page:** choose **Draw** (`D`) for a freehand pen, rectangle, oval, or arrow. With **Pen** selected,
   choose **Thin**, **Medium**, or **Thick** for your next strokes. Pick a color, then drag on the page.
+  Choose **Eraser** and click or drag across pen strokes to remove them. Undo brings them back.
+  Rectangles and ovals can have **No fill**, **Ink fill**, or **White fill**.
+  **Fills only cover content visually.** Text and images remain in the file and can be recovered.
+  Never use filled shapes to redact confidential information.
   Drawings can be undone and are included when you save a PDF copy.
 - **Text boxes:** choose **Text** (`T`) to add text to a page, using the same ink palette. Click outside the box to
-  finish editing and return to Select. Choose Text again to add another box.
+  finish editing and return to Select. Drag a box you added to move it. Choose Text again to add another box.
 - **Undo and redo** annotation edits with the usual keyboard shortcuts; choose **Done**, `V`, or `Esc` to leave a
   drawing/text tool and return to selection.
 - **Notes tab:** review highlights, their notes, and text boxes; click an entry to jump to it, edit a highlight's note,
@@ -190,7 +199,9 @@ Ask AI is optional and desktop-only. See [Using Ask AI](#using-ask-ai) for setup
 
 - **Recent library:** keep up to eight recently opened PDFs with thumbnail previews and the last page read; reopen
   with one click, remove individual entries, or choose **Clear all**. Removing entries also removes their saved recognized text; **Clear all** removes all saved recognized text. You can also clear saved recognized text from Settings without removing documents.
-- **Startup restore:** reopen the last active document automatically when it is still in the recent library.
+- **Startup restore:** Folio reopens the last active PDF if it is still in the recent library.
+  Turn off **Settings → General → Reading → Reopen last PDF** to start in the Library.
+  Opening a file directly still opens that file.
 - **Reading state:** remember each document's page, scroll position, zoom, rotation, sidebar visibility, and two-page
   mode.
 - **Window state:** restore the desktop window's size, monitor position, and maximized state.
@@ -334,7 +345,7 @@ user account can read it.
 
 ## Building from source
 
-Requires [Node.js](https://nodejs.org/) 22 or newer.
+Requires [Node.js](https://nodejs.org/) 22.22.2+ on 22.x, 24.15+ on 24.x, or 26+.
 
 ```sh
 npm install
