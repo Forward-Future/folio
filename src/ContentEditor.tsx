@@ -6,6 +6,7 @@ import type { EventBus, PDFViewer } from "./viewer";
 import type { Change, EditorReply, EditorRequest, EditTarget } from "./contentEditor.worker";
 import type { PdfChange } from "./versionHistory";
 import { ImagePlacement, type ImageDraft } from "./ImagePlacement";
+import { hasHangul, koreanLabels, needsKoreanLabel } from "./koreanEditing";
 import { isCentered, lineMiddle } from "./linePlacement";
 import { isArabicText, isUnreadableText, unsupportedDirection, RIGHT_TO_LEFT_MESSAGE, UNREADABLE_MESSAGE } from "./textDirection";
 
@@ -121,7 +122,16 @@ export function ContentEditor({ ref, nextSelection, pdf, viewer, bus, snapshot, 
         if (data.page === undefined) fail(new Error(data.error));
         else setError(data.error);
       } else if ("bytes" in data) { waiter.current?.resolve(data.bytes); waiter.current = null; }
-      else setTargets(old => new Map(old).set(data.page, data.targets));
+      else {
+        const show = (items: EditTarget[]) => {
+          if (worker.current === w) setTargets(old => new Map(old).set(data.page, items));
+        };
+        if (data.targets.some(needsKoreanLabel)) {
+          void pdf.getPage(data.page).then(page => page.getTextContent())
+            .then(content => show(koreanLabels(data.targets, content.items)))
+            .catch(() => show(data.targets));
+        } else show(data.targets);
+      }
     };
     w.onerror = () => fail(new Error("The PDF editor stopped. Exit and re-enter Edit mode to try again."));
     void pdf.getData().then(source => {
@@ -187,7 +197,8 @@ export function ContentEditor({ ref, nextSelection, pdf, viewer, bus, snapshot, 
     }
     const startsEmpty = isUnreadableText(target.label);
     setError(""); setValue(startsEmpty ? "" : target.label); setSelected({ page: s.page, target, paper: target.style ? paperColor(s,target) : "" });
-    if (!target.style || target.fitted || startsEmpty || isArabicText(target.label)) return;
+    // A subset's glyph codes can differ from Unicode even for punctuation in a Hangul line.
+    if (!target.style || target.fitted || startsEmpty || isArabicText(target.label) || hasHangul(target.label)) return;
     // Use the same embedded or system font as the page renderer while the caret is visible.
     const origin = target.style.origin;
     void pdf.getPage(s.page).then(async page => {
@@ -246,6 +257,7 @@ export function ContentEditor({ ref, nextSelection, pdf, viewer, bus, snapshot, 
       {selected?.page === s.page && (selected.target.kind === "text" ? <>
         {!unreadable && <div className="folio-old-text" style={{ ...rectangle(selected.target,s.viewport), background: selected.paper }} />}
         <input ref={input} className="folio-inline-text" dir="auto" aria-label="Edit text on page" maxLength={32767}
+          lang={hasHangul(value) ? "ko" : undefined}
           placeholder={unreadable ? "New text" : undefined}
           style={{ ...inputStyle(selected.target,s.viewport,selected.paper, unreadable),
             ...(unreadable || selected.target.fitted || isArabicText(selected.target.label) || isArabicText(value)
