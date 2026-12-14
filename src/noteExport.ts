@@ -29,7 +29,7 @@ function numbers(value: unknown) {
 function annotation(mark: Mark) {
   const paths = mark.data.paths as { points?: unknown[] } | undefined;
   return {
-    id: mark.id, type: mark.shape ? "shape" : mark.type, shape: mark.shape?.toLowerCase(),
+    id: mark.id, type: mark.shape ? "shape" : mark.type, shape: mark.shape?.toLowerCase(), filled: mark.filled,
     page: mark.page + 1, color: mark.color, text: mark.text, note: mark.note,
     createdAt: new Date(mark.createdAt).toISOString(), rect: numbers(mark.data.rect),
     quadPoints: numbers(mark.data.quadPoints), strokes: paths?.points?.map(numbers),

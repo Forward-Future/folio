@@ -12,6 +12,10 @@ export const PAPER = { Letter: { width: 612, height: 792 }, A4: { width: 595.28,
 export const DEFAULT_PRINT: PrintSettings = { mode: "size", sizing: "fit", scale: 100, paper: "Letter", orientation: "auto",
   perSheet: 2, grayscale: false, toner: false, dpi: 150, overlapPoints: 18 };
 
+export function initialPaper(defaultPaper: "Letter" | "A4" = "Letter", stored?: string | null): PrintSettings["paper"] {
+  return stored === "Letter" || stored === "A4" || stored === "Legal" ? stored : defaultPaper;
+}
+
 export type OverlapUnit = "in" | "mm";
 export const overlapToPoints = (value: number, unit: OverlapUnit) => value * 72 / (unit === "mm" ? 25.4 : 1);
 export const overlapFromPoints = (points: number, unit: OverlapUnit) => points / 72 * (unit === "mm" ? 25.4 : 1);

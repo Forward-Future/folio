@@ -11,7 +11,7 @@ function fontBytes(url: string) {
   let promise = fonts.get(url);
   if (!promise) {
     promise = fetch(url).then(async response => {
-      if (!response.ok) throw new Error("Couldn't load the font for Arabic editing.");
+      if (!response.ok) throw new Error("Couldn't load the editing font.");
       return new Uint8Array(await response.arrayBuffer());
     }).catch(error => { fonts.delete(url); throw error; });
     fonts.set(url, promise);

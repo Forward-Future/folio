@@ -112,6 +112,58 @@ try {
   assert.match(await page.locator(".textLayer").first().innerText(), /A short tour of Folio/);
   console.log("ok  sample rendered with a text layer");
 
+  const reopen = page.getByRole("switch", { name: "Reopen last PDF" });
+  const hideToolbar = page.getByRole("switch", { name: "Hide bottom toolbar" });
+  const navigation = page.getByRole("toolbar", { name: "Navigation" });
+  await page.keyboard.press("ControlOrMeta+Comma");
+  assert.equal(await reopen.getAttribute("aria-checked"), "true");
+  assert.equal(await hideToolbar.getAttribute("aria-checked"), "false");
+  await reopen.click();
+  await hideToolbar.click();
+  await page.keyboard.press("Escape");
+  await page.mouse.move(12, 12);
+  const toolbarOpacity = opacity => page.waitForFunction(expected =>
+    getComputedStyle(document.querySelector(".pill")).opacity === expected, opacity);
+  if (await page.evaluate(() => matchMedia("(hover: hover)").matches)) {
+    await toolbarOpacity("0");
+    await navigation.hover();
+    await toolbarOpacity("1");
+    await page.mouse.move(12, 12);
+    await toolbarOpacity("0");
+    await page.getByLabel("Page number", { exact: true }).focus();
+    await toolbarOpacity("1");
+  }
+  await page.reload();
+  const sampleButton = page.getByRole("button", { name: /Try a sample/ });
+  await sampleButton.waitFor();
+  await page.keyboard.press("ControlOrMeta+Comma");
+  assert.equal(await reopen.getAttribute("aria-checked"), "false");
+  assert.equal(await hideToolbar.getAttribute("aria-checked"), "true");
+  await reopen.click();
+  await hideToolbar.click();
+  await page.keyboard.press("Escape");
+  await sampleButton.click();
+  await page.locator(".textLayer span:not(.markedContent)").first().waitFor();
+  await page.reload();
+  await page.locator(".textLayer span:not(.markedContent)").first().waitFor();
+  console.log("ok  startup and navigation preferences persist, with mouse and keyboard access to the toolbar");
+
+  const readingPage = page.getByLabel("Page number", { exact: true });
+  const scrollTop = () => page.locator(".viewer-container").evaluate(el => el.scrollTop);
+  await page.evaluate(() => document.activeElement.blur());
+  const initialTop = await scrollTop();
+  await page.keyboard.press("ArrowDown");
+  assert.ok(await scrollTop() > initialTop);
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await scrollTop(), initialTop);
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "2");
+  await readingPage.press("ArrowLeft");
+  assert.equal(await readingPage.inputValue(), "2", "editing a page number must not turn pages");
+  await page.locator(".viewer-container").press("ArrowLeft");
+  await page.waitForFunction(() => document.querySelector('[aria-label="Page number"]').value === "1");
+  console.log("ok  arrow keys scroll and turn pages while reading");
+
   // The list of matching pages quotes each page's first match. The words it marks are the ones searched for,
   // also when the match sits many lines down the page. (Text with ligatures is checked at the end.)
   await page.getByRole("button", { name: /^Search/ }).click();
@@ -782,11 +834,43 @@ try {
   await page.keyboard.press("ControlOrMeta+z");
   await page.locator(".freeTextEditor", { hasText: "Another text box" }).waitFor({ state: "detached" });
   console.log("ok  clicking away finishes text, removes empty boxes, preserves formatting, and supports undo/redo");
+
+  // The first box has a different color from the Text tool's current choice. Moving must leave it alone.
+  const savedBox = page.locator(".freeTextEditor", { hasText: "Saved text box" });
+  const boxState = () => savedBox.evaluate(el => ({
+    x: parseFloat(el.style.left), y: parseFloat(el.style.top), color: el.querySelector(".internal").style.color,
+  }));
+  const dragBox = async (dx, dy) => {
+    await savedBox.scrollIntoViewIfNeeded();
+    const rect = await savedBox.boundingBox();
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 5 });
+    await page.mouse.up();
+    assert.equal(await toolbar.getByRole("button", { name: "Select", exact: true }).getAttribute("aria-pressed"), "true");
+    return boxState();
+  };
+  const initialText = await boxState();
+  const movedText = await dragBox(40, 24);
+  assert.ok(movedText.x > initialText.x + 1 && movedText.y > initialText.y + 0.5, "drag moves the text box in Select");
+  assert.equal(movedText.color, initialText.color);
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.deepEqual(await boxState(), initialText);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  assert.deepEqual(await boxState(), movedText);
   await page.waitForTimeout(1000);
   await page.keyboard.press("ControlOrMeta+w");
   await page.getByRole("button", { name: /Try a sample/ }).click();
-  await page.locator(".freeTextEditor", { hasText: "Saved text box" }).waitFor({ timeout: 15_000 });
-  console.log("ok  text box restored after reopening");
+  await savedBox.waitFor({ timeout: 15_000 });
+  const restoredText = await boxState();
+  assert.ok(Math.abs(restoredText.x - movedText.x) < 0.1 && Math.abs(restoredText.y - movedText.y) < 0.1,
+    "moved text returns at the saved position");
+  assert.equal(restoredText.color, movedText.color);
+  const movedAgain = await dragBox(-40, -24);
+  assert.ok(movedAgain.x < restoredText.x - 1 && movedAgain.y < restoredText.y - 0.5, "restored text can still move");
+  assert.equal(await page.locator(".freeTextEditor").count(), 1);
+  console.log("ok  Select moves text boxes, preserving ink, undo, redo and the saved position after reopening");
 
   // A scanned page (an image, no text) is offered text recognition; once read, its words can be searched and selected.
   // (Opened from the library by clicking, not with Ctrl+O: where the keyboard focus is after a text box was restored differs by platform.)

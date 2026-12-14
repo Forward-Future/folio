@@ -872,6 +872,10 @@ kbd {
   font: inherit;
   font-size: 13px;
 }
+.draw-hint { padding: 0 5px; font-size: 12px; color: var(--text-2); }
+.fill-warning { flex-basis: 100%; min-width: 0; contain: inline-size; padding: 2px 6px 4px; text-align: center; }
+.erasing-ink .annotationEditorLayer.inkEditing,
+.erasing-ink .annotationEditorLayer.inkEditing * { cursor: crosshair; }
 .shape-preview {
   position: absolute;
   inset: 0;
@@ -880,7 +884,7 @@ kbd {
   pointer-events: none;
   z-index: 5;
 }
-.color-options { display: flex; align-items: center; gap: 6px; }
+.color-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .color-options > button[role="radio"] {
   width: 22px;
   height: 22px;
@@ -1013,13 +1017,15 @@ kbd {
   opacity: 0;
   pointer-events: none;
 }
-.app[data-focus] .pill {
+.app:is([data-focus], [data-hide-navigation]) .pill {
   opacity: 0;
   transition: opacity 0.3s;
 }
-.app[data-focus] .pill:hover,
-.app[data-focus] .pill:focus-within {
+.app:is([data-focus], [data-hide-navigation]) .pill:is(:hover, :focus-within, :has([aria-expanded="true"])) {
   opacity: 1;
+}
+@media (hover: none) {
+  .app[data-hide-navigation]:not([data-focus]) .pill { opacity: 1; }
 }
 /* Always on screen in focus mode, but quiet until pointed at. */
 .exit-focus {
@@ -1472,8 +1478,8 @@ kbd {
 .signature-photo { overflow: hidden; border: 1px solid var(--line-strong); border-radius: 10px; background: white; }
 .signature-crop canvas { display: block; max-width: 100%; max-height: 240px; margin: auto; touch-action: none; cursor: crosshair; }
 .annotationEditorLayer.inkEditing { touch-action: none; }
-/* Placed signatures stay clickable in Select mode (outside Edit mode) so readers can move, resize, or remove them. */
-.app:not([data-content-edit]) .annotationEditorLayer.disabled.nonEditing .stampEditor {
+/* Keep placed signatures and text boxes draggable in Select, leaving the rest of the page free for reading. */
+.app:not([data-content-edit]) .annotationEditorLayer.disabled.nonEditing :is(.stampEditor, .freeTextEditor.draggable) {
   pointer-events: auto;
   cursor: grab;
 }
