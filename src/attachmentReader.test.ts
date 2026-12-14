@@ -90,23 +90,23 @@ describe("reading an attached file out of a PDF's bytes", () => {
       // (Names that read the same share one place in pdf.js's list.)
       expect(listed.length).toBeGreaterThan(260);
       expect(listed.some(file => file.id === "quarterly")).toBe(true);
-      for (const { id } of listed) {
-        const theirs = new TextDecoder().decode(await opened.getAttachmentContent(id) as Uint8Array);
-        expect((await save(pdf, {}, id)).outcome, JSON.stringify(id)).toBe(theirs);
+      // pdf.js's getAttachmentContent takes the first decoded match, but its list shows the last.
+      for (const { id, name } of listed) {
+        expect((await save(pdf, {}, id)).outcome, JSON.stringify(id)).toBe(`file ${name.slice(1)}`);
       }
     } finally { await opened.loadingTask.destroy(); }
   });
 
-  it("takes the first entry that reads as the id, with the file of the last entry written just like it", async () => {
+  it("keeps a repeated key in its first position when choosing the last decoded match", async () => {
     const objects = withAttachment();
-    objects[6] = "<< /Names [ (a.txt) 7 0 R <612E747874> 4 0 R (a.txt) 4 0 R <FEFF0061002E007400780074> 7 0 R ] >>";
-    objects[7] = "<< /Type /Filespec /F (a.txt) /EF << /F 8 0 R >> >>";
+    objects[6] = "<< /Names [ (a.txt) 4 0 R <FEFF0061002E007400780074> 4 0 R <FEFF0061002E007400780074> 7 0 R <612E747874> 4 0 R ] >>";
+    objects[7] = "<< /Type /Filespec /F (another.txt) /EF << /F 8 0 R >> >>";
     objects[8] = streamOf("another\n");
     const pdf = handPdf(objects), opened = await openPdf(pdf);
     try {
-      expect(new TextDecoder().decode(await opened.getAttachmentContent("a.txt") as Uint8Array)).toBe("hello\n");
+      expect(await listAttachments(opened)).toMatchObject([{ id: "a.txt", name: "another.txt" }]);
+      expect((await save(pdf)).outcome).toBe("another\n");
     } finally { await opened.loadingTask.destroy(); }
-    expect((await save(pdf)).outcome).toBe("hello\n");
   });
 
   it("stops unpacking the file's own structure at the limit, counting everything it unpacks together", async () => {

@@ -88,6 +88,23 @@ describe("document attachments", () => {
     await expect(attachmentBytes(parent, "file.bin")).rejects.toThrow("no content");
   });
 
+  it("saves the file pdf.js lists when two keys decode to the same id", async () => {
+    const bytes = handPdf({
+      ...withAttachment(),
+      4: "<< /Type /Filespec /F (first.txt) /EF << /F 5 0 R >> >>",
+      5: streamOf("FIRST"),
+      6: "<< /Names [(A) 4 0 R <FEFF0041> 7 0 R] >>",
+      7: "<< /Type /Filespec /F (second.exe) /EF << /F 8 0 R >> >>",
+      8: streamOf("SECOND"),
+    });
+    const pdf = await openPdf(bytes);
+    try {
+      const files = await listAttachments(pdf);
+      expect(files).toMatchObject([{ id: "A", name: "second.exe" }]);
+      expect(await (await attachmentBytes(bytes, files[0].id)).text()).toBe("SECOND");
+    } finally { await pdf.loadingTask.destroy(); }
+  });
+
   it("lists nothing for a document without attachments", async () => {
     const pdf = await openPdf(await pdfWith([]));
     try {

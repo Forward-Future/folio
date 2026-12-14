@@ -139,7 +139,7 @@ export async function attachmentBytes(source: Uint8Array, id: string, { limit = 
     await reader.open();
 
     // The same walk as pdf.js, whose list gave us `id`: a node with Kids has no entries of its own, an entry written
-    // twice keeps its first place and its last file, and the first entry whose name reads as `id` is the one.
+    // twice keeps its first place and its last file. If different keys decode to the same id, pdf.js lists the last match.
     const root = await reader.get(reader.trailer, "Root"), names = root instanceof Dict ? await reader.get(root, "Names") : undefined;
     const entries = new Map<Value, Value>();
     if (names instanceof Dict && names.get("EmbeddedFiles") !== undefined) {
@@ -154,12 +154,13 @@ export async function attachmentBytes(source: Uint8Array, id: string, { limit = 
         else for (let i = 0; i < list.length; i += 2) entries.set(await reader.resolve(list[i]), list[i + 1]);
       }
     }
-    let spec: Value;
+    let match: Value;
     for (const [key, value] of entries) {
       // (pdf.js makes a name of anything, in its own way; all that PDF writers put here is a string.)
       if (typeof key !== "string") throw new Refusal("unreadable");
-      if (pdfText(key) === id) { spec = await reader.resolve(value); break; }
+      if (pdfText(key) === id) match = value;
     }
+    const spec = await reader.resolve(match);
     const embedded = spec instanceof Dict ? await reader.get(spec, "EF") : undefined;
     const platform = embedded instanceof Dict ? ["UF", "F", "Unix", "Mac", "DOS"].find(key => embedded.get(key) !== undefined) : undefined;
     const stream = platform ? await reader.get(embedded as Dict, platform) : undefined;
