@@ -30,7 +30,8 @@ const defaultTree = (pdf: PDFDocument, stream: PDFRef) => ({ Names: [PDFString.o
 const saved = async (file: Promise<Blob>) => Array.from(new Uint8Array(await (await file).arrayBuffer()));
 
 describe("document attachments", () => {
-  it("lists the files embedded in the document with their names and descriptions", async () => {
+  // The first open loads pdf.js and its worker, which can take over five seconds on Windows CI.
+  it("lists the files embedded in the document with their names and descriptions", { timeout: 15_000 }, async () => {
     const pdf = await openPdf(await pdfWith([
       { name: "figures.bin", bytes: binary, description: "Raw figures" },
       { name: "notes.txt", bytes: text },

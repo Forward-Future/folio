@@ -49,7 +49,8 @@ async function packedPdf(objects: Record<number, string | Uint8Array>, packed: R
 }
 
 describe("reading an attached file out of a PDF's bytes", () => {
-  it("reads it from a PDF in the old layout and in the new, and from the newest of a file's saved revisions", async () => {
+  // The first open loads pdf.js and its worker, which can take over five seconds on Windows CI.
+  it("reads it from a PDF in the old layout and in the new, and from the newest of a file's saved revisions", { timeout: 15_000 }, async () => {
     expect((await save(handPdf(withAttachment()))).outcome).toBe("hello\n");
 
     const { 4: spec, 6: tree, ...plain } = withAttachment();
