@@ -106,6 +106,17 @@ describe("document attachments", () => {
     } finally { await pdf.loadingTask.destroy(); }
   });
 
+  it("saves a file only if it has the name pdf.js lists", async () => {
+    for (const name of ["(a.txt)", "(in/a\\\\folder/a.txt)", "(folder/)", "<FEFF006103A9>", "7"]) {
+      const bytes = handPdf({ ...withAttachment(), 4: `<< /Type /Filespec /F ${name} /EF << /F 5 0 R >> >>` }), pdf = await openPdf(bytes);
+      try {
+        const [file] = await listAttachments(pdf);
+        expect(await (await attachmentBytes(bytes, file.id, { name: file.name })).text(), name).toBe("hello\n");
+        await expect(attachmentBytes(bytes, file.id, { name: "other.txt" }), name).rejects.toThrow("can't save");
+      } finally { await pdf.loadingTask.destroy(); }
+    }
+  });
+
   it("lists nothing for a document without attachments", async () => {
     const pdf = await openPdf(await pdfWith([]));
     try {
@@ -180,26 +191,27 @@ describe("document attachments", () => {
       const made = { posted: 0, stopped: 0, postMessage() { made.posted++; }, terminate() { made.stopped++; }, onmessage: null, onerror: null };
       return made;
     };
+    const listed = { id: "a.txt", name: "a.txt" };
     // The PDF's bytes never arrive: the wait for them counts.
     let started = 0;
-    const never = readAttachment(new Promise(() => {}), "a.txt", new AbortController().signal, 20, () => { started++; return worker(); });
+    const never = readAttachment(new Promise(() => {}), listed, new AbortController().signal, 20, () => { started++; return worker(); });
     await expect(never).rejects.toThrow("takes too long");
     await expect(never).rejects.toBeInstanceOf(AttachmentError);
     expect(started).toBe(0);
     // They arrive, and reading them never ends.
     const slow = worker();
-    await expect(readAttachment(Promise.resolve(new Uint8Array(4)), "a.txt", new AbortController().signal, 20, () => slow)).rejects.toThrow("takes too long");
+    await expect(readAttachment(Promise.resolve(new Uint8Array(4)), listed, new AbortController().signal, 20, () => slow)).rejects.toThrow("takes too long");
     expect(slow).toMatchObject({ posted: 1, stopped: 1 });
     // The document closes while its file is being read, and while its bytes are still on their way.
     const closing = new AbortController(), reading = worker();
-    const closed = readAttachment(Promise.resolve(new Uint8Array(4)), "a.txt", closing.signal, 5000, () => reading);
+    const closed = readAttachment(Promise.resolve(new Uint8Array(4)), listed, closing.signal, 5000, () => reading);
     await Promise.resolve();
     closing.abort(new Error("closed"));
     await expect(closed).rejects.toThrow("closed");
     expect(reading).toMatchObject({ posted: 1, stopped: 1 });
     const early = new AbortController();
     let arrive!: (bytes: Uint8Array) => void;
-    const waiting = readAttachment(new Promise(resolve => { arrive = resolve; }), "a.txt", early.signal, 5000, () => { started++; return worker(); });
+    const waiting = readAttachment(new Promise(resolve => { arrive = resolve; }), listed, early.signal, 5000, () => { started++; return worker(); });
     early.abort(new Error("closed"));
     await expect(waiting).rejects.toThrow("closed");
     arrive(new Uint8Array(4));

@@ -234,7 +234,7 @@ class Parser {
   }
 }
 
-type Entry = { offset: number; gen: number } | { pack: number; index: number } | null;
+type Entry = { offset: number; gen: number } | { pack: number } | null;
 type Section = { rows: { first: number; count: number; at: number; width: number }[] }
   | { widths: number[]; ranges: number[]; data: Uint8Array };
 
@@ -254,7 +254,7 @@ export class PdfReader {
   private meter: Meter;
   private start = 0;
   private sections: Section[] = [];
-  private packs = new Map<number, { data: Uint8Array; first: number; at: number[] }>();
+  private packs = new Map<number, { data: Uint8Array; first: number; nums: number[]; at: number[] }>();
   private unpacking = new Set<number>();
 
   /** `inflate` unpacks Flate data, and must itself stop (with a Refusal) rather than deliver more than the limit it is given. */
@@ -372,7 +372,7 @@ export class PdfReader {
         const field = (width: number) => { let value = 0; while (width--) value = value * 256 + data[p++]; return value; };
         const type = typeWidth ? field(typeWidth) : 1, offset = field(offsetWidth), gen = field(genWidth);
         if (type > 2) throw unreadable();
-        return !type || !offset ? null : type === 1 ? { offset, gen } : { pack: offset, index: gen };
+        return !type || !offset ? null : type === 1 ? { offset, gen } : { pack: offset };
       }
     }
     return null;
@@ -382,7 +382,7 @@ export class PdfReader {
   async fetch(ref: Ref): Promise<Value> {
     const entry = this.entry(ref.num);
     if (!entry) return null;
-    if ("pack" in entry) return this.packedObject(entry.pack, entry.index);
+    if ("pack" in entry) return this.packedObject(entry.pack, ref.num);
     if (entry.gen !== ref.gen) throw unreadable();
     const parser = this.parser(this.start + entry.offset);
     // What is there has to be the object asked for, or the table and the file disagree.
@@ -394,8 +394,8 @@ export class PdfReader {
   resolve(value: Value) { return value instanceof Ref ? this.fetch(value) : value; }
   get(dict: Dict, key: string) { return this.resolve(dict.get(key)); }
 
-  /** An object kept, with others, packed inside a stream. */
-  private async packedObject(num: number, index: number) {
+  /** Object `wanted`, kept with others packed inside stream `num`. The table's place for it can be wrong, so its number finds it, as in pdf.js. */
+  private async packedObject(num: number, wanted: number) {
     let pack = this.packs.get(num);
     if (!pack) {
       const entry = this.entry(num);
@@ -407,16 +407,18 @@ export class PdfReader {
       const first = stream.dict.get("First"), count = stream.dict.get("N");
       if (!isInt(first) || !isInt(count)) throw unreadable();
       const data = await this.unpacked(stream, false);
-      const lexer = new Lexer(data, 0, data.length, this.meter), at: number[] = [];
+      const lexer = new Lexer(data, 0, data.length, this.meter), nums: number[] = [], at: number[] = [];
       for (let i = 0; i < count; i++) {
-        const offset = isInt(lexer.next()) ? lexer.next() : undefined;
-        if (!isInt(offset)) throw unreadable();
+        const inside = lexer.next(), offset = lexer.next();
+        if (!isInt(inside) || !isInt(offset)) throw unreadable();
+        nums.push(inside);
         at.push(offset);
       }
       this.unpacking.delete(num);
-      this.packs.set(num, pack = { data, first, at });
+      this.packs.set(num, pack = { data, first, nums, at });
     }
-    if (index >= pack.at.length) throw unreadable();
+    const index = pack.nums.lastIndexOf(wanted);
+    if (index < 0) throw unreadable();
     const from = pack.first + pack.at[index], to = index + 1 < pack.at.length ? pack.first + pack.at[index + 1] : pack.data.length;
     if (to < from) throw unreadable();
     return this.parser(from, pack.data, Math.min(to, pack.data.length)).value();

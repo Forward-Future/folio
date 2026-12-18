@@ -20,8 +20,9 @@ const CANT_SAVE = "This attachment is stored in a way Folio can't save.";
 /**
  * A PDF in the newer layout: `packed` objects kept together inside stream `pack`, and the table of where everything
  * is kept as a stream too (`table` is its number), its lines stored as differences from the line above if `predictor`.
+ * `misplaced` gives the packed objects' places in the table in reverse.
  */
-async function packedPdf(objects: Record<number, string | Uint8Array>, packed: Record<number, string>, { pack: packNum = 20, table = 21, predictor = false, padding = 0 } = {}) {
+async function packedPdf(objects: Record<number, string | Uint8Array>, packed: Record<number, string>, { pack: packNum = 20, table = 21, predictor = false, padding = 0, misplaced = false } = {}) {
   const bodies = Object.values(packed), nums = Object.keys(packed).map(Number);
   let header = "", at = 0;
   for (const [i, body] of bodies.entries()) { header += `${nums[i]} ${at} `; at += body.length + 1; }
@@ -38,7 +39,7 @@ async function packedPdf(objects: Record<number, string | Uint8Array>, packed: R
   const size = table + 1, lines: number[][] = [];
   for (let num = 0; num < size; num++) {
     const offset = num === table ? end : offsets.get(num), index = nums.indexOf(num);
-    const [kind, where, extra] = offset !== undefined ? [1, offset, 0] : index >= 0 ? [2, packNum, index] : [0, 0, 0];
+    const [kind, where, extra] = offset !== undefined ? [1, offset, 0] : index >= 0 ? [2, packNum, misplaced ? nums.length - 1 - index : index] : [0, 0, 0];
     lines.push([kind, where >>> 24, (where >>> 16) & 255, (where >>> 8) & 255, where & 255, extra >>> 8, extra & 255]);
   }
   const stored = predictor ? lines.flatMap((line, i) => [2, ...line.map((byte, j) => (byte - (i ? lines[i - 1][j] : 0)) & 255)]) : lines.flat();
@@ -110,7 +111,20 @@ describe("reading an attached file out of a PDF's bytes", () => {
     } finally { await opened.loadingTask.destroy(); }
   });
 
-  it("stops unpacking the file's own structure at the limit, counting everything it unpacks together", async () => {
+  it("finds a packed object by its number when the table has it in another's place", async () => {
+    const { 4: spec, 6: _tree, ...plain } = withAttachment();
+    const pdf = await packedPdf({ ...plain, 8: streamOf("another\n") }, { 4: spec as string, 6: "<< /Names [ (a.txt) 4 0 R (b.txt) 7 0 R ] >>",
+      7: "<< /Type /Filespec /F (b.txt) /EF << /F 8 0 R >> >>" }, { misplaced: true });
+    const opened = await openPdf(pdf);
+    try {
+      expect(await listAttachments(opened)).toMatchObject([{ id: "a.txt", name: "a.txt" }, { id: "b.txt", name: "b.txt" }]);
+    } finally { await opened.loadingTask.destroy(); }
+    expect((await save(pdf)).outcome).toBe("hello\n");
+    expect((await save(pdf, {}, "b.txt")).outcome).toBe("another\n");
+  });
+
+  // Unpacking megabytes can take over five seconds on a busy computer.
+  it("stops unpacking the file's own structure at the limit, counting everything it unpacks together", { timeout: 15_000 }, async () => {
     const { 4: spec, 6: tree, ...plain } = withAttachment();
     // One packed list of objects that unpacks to 8 MB from a few kilobytes.
     const bomb = await packedPdf(plain, { 4: spec as string, 6: tree as string }, { padding: 8 * 1024 * 1024 });

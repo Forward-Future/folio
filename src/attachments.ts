@@ -124,9 +124,10 @@ const REFUSALS = {
  * gigabytes, and pdf.js unpacks a whole file before its size can be checked. A PDF library, for its part, reads every
  * object in the file to find one, which a small file can make cost gigabytes too. So only the objects that lead to the
  * attachment are read (`PdfReader`, which counts what it uses against `limits`), and the browser unpacks the file a
- * small piece at a time until `limit`. The app does this in a worker (`readAttachment`).
+ * small piece at a time until `limit`. A file whose name isn't `name`, the one listed, is refused: pdf.js can repair a
+ * damaged PDF and list another file than the one found here. The app does this in a worker (`readAttachment`).
  */
-export async function attachmentBytes(source: Uint8Array, id: string, { limit = MAX_PDF_BYTES, limits = LIMITS,
+export async function attachmentBytes(source: Uint8Array, id: string, { name = undefined as string | undefined, limit = MAX_PDF_BYTES, limits = LIMITS,
   unpacker = (() => new DecompressionStream("deflate")) as Unpacker, spent = (_used: PdfReader["used"]) => {} } = {}) {
   const reader = new PdfReader(source, async (packed, room) => {
     try {
@@ -161,9 +162,13 @@ export async function attachmentBytes(source: Uint8Array, id: string, { limit = 
       if (pdfText(key) === id) match = value;
     }
     const spec = await reader.resolve(match);
-    const embedded = spec instanceof Dict ? await reader.get(spec, "EF") : undefined;
-    const platform = embedded instanceof Dict ? ["UF", "F", "Unix", "Mac", "DOS"].find(key => embedded.get(key) !== undefined) : undefined;
-    const stream = platform ? await reader.get(embedded as Dict, platform) : undefined;
+    const pick = (dict: Value) => {
+      const platform = dict instanceof Dict ? ["UF", "F", "Unix", "Mac", "DOS"].find(key => dict.get(key) !== undefined) : undefined;
+      return platform ? reader.get(dict as Dict, platform) : undefined;
+    };
+    const own = await pick(spec), file = typeof own === "string" ? pdfText(own).split(/[\\/]/).pop() : "";
+    if (name !== undefined && saveName(file || "unnamed") !== name) throw new Refusal("unreadable");
+    const stream = await pick(spec instanceof Dict ? await reader.get(spec, "EF") : undefined);
     if (!(stream instanceof Stream)) throw new AttachmentError("This attachment has no content.");
 
     // Only what PDF writers do with attached files is read: the bytes as they are, or packed once with Flate.
@@ -188,7 +193,7 @@ type ReadingWorker = Pick<Worker, "postMessage" | "terminate" | "onmessage" | "o
  * so does `patience` running out, counted from the call: `source` (the PDF's bytes, which pdf.js never hands over if
  * the document closes first) is part of the wait.
  */
-export function readAttachment(source: Promise<Uint8Array>, id: string, signal: AbortSignal, patience = 30_000,
+export function readAttachment(source: Promise<Uint8Array>, { id, name }: Pick<Attachment, "id" | "name">, signal: AbortSignal, patience = 30_000,
   start = (): ReadingWorker => new Worker(new URL("./attachments.worker.ts", import.meta.url), { type: "module" })) {
   return new Promise<Blob>((resolve, reject) => {
     if (signal.aborted) return reject(signal.reason);
@@ -211,7 +216,7 @@ export function readAttachment(source: Promise<Uint8Array>, id: string, signal: 
       worker.onmessage = ({ data }: MessageEvent<{ file: Blob } | { error: string | null }>) => settle(() =>
         "file" in data ? resolve(data.file) : reject(data.error ? new AttachmentError(data.error) : new Error("Couldn't read the attachment.")));
       worker.onerror = failed;
-      worker.postMessage({ source: bytes, id }, [bytes.buffer as ArrayBuffer]);
+      worker.postMessage({ source: bytes, id, name }, [bytes.buffer as ArrayBuffer]);
     }, failed);
   });
 }

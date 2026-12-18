@@ -1103,7 +1103,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     const save = attachmentSave.current = new AbortController();
     setSavingAttachment(true);
     try {
-      const bytes = await readAttachment(source.pdf.getData(), file.id, save.signal);
+      const bytes = await readAttachment(source.pdf.getData(), file, save.signal);
       if (save.signal.aborted || docRef.current !== source) return;
       // Without a type, Chromium guesses one from the bytes and adds its extension to a name that has none.
       saveBlob(new Blob([bytes], { type: "application/octet-stream" }), file.name);
