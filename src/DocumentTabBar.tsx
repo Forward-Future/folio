@@ -17,7 +17,10 @@ export function DocumentTabBar({ tabs, tabKey }: { tabs: ReaderContext["tabs"]; 
       {tabs.all.map(tab => {
         const active = tab.key === tabKey;
         const name = tab.name || "Library";
-        return <div key={tab.key} className={active ? "document-tab selected" : "document-tab"}>
+        return <div key={tab.key} className={active ? "document-tab selected" : "document-tab"}
+          // A middle press would otherwise start scrolling the tab strip on Windows.
+          onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
+          onAuxClick={event => { if (event.button === 1) void tabs.close(tab.key); }}>
           <button type="button" role="tab" aria-selected={active} aria-controls={active ? "reader-panel" : undefined}
             id={active ? "selected-document-tab" : undefined} tabIndex={active ? 0 : -1}
             ref={active ? selected : undefined} title={name} aria-label={name} onClick={event => tabs.select(tab.key, event.detail === 0)}

@@ -248,7 +248,7 @@ On macOS, use `⌘` wherever this table says `Ctrl`. Press `?` with a document o
 | Action | Shortcut |
 | --- | --- |
 | Open a PDF / open a URL | `Ctrl+O` / `Ctrl+Shift+O` |
-| New tab / close tab | `Ctrl+T` / `Ctrl+W` |
+| New tab / close tab | `Ctrl+T` / `Ctrl+W` (or middle-click a tab) |
 | Next tab / previous tab (Control on all platforms) | `Control+Tab` / `Control+Shift+Tab` |
 | Find / next match / previous match | `Ctrl+F` / `Enter` / `Shift+Enter` |
 | Back / forward through links | `Alt+←` / `Alt+→` (`⌥←` / `⌥→` on macOS) |
