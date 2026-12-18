@@ -435,7 +435,8 @@ try {
   const closeSigned = docs.getByRole("button", { name: "Close Folio sample.pdf, unsaved changes" });
   await closeSigned.click();
   assert.equal(await docs.getByRole("tab").count(), 2);
-  await closeSigned.click();
+  // A middle click on the tab itself asks about unsaved changes too.
+  await docs.getByRole("tab", { name: "Folio sample.pdf", exact: true }).click({ button: "middle" });
   await closeSigned.waitFor({ state: "detached" });
   assert.equal(await page.window.evaluate(() => window.tabPrompts.length), 2);
   await page.window.evaluate(() => window.restoreConfirm());
@@ -463,7 +464,12 @@ try {
   }, sample);
   await docs.getByRole("tab", { name: "Drop A.pdf", selected: true }).waitFor();
   assert.equal(await docs.getByRole("tab").count(), 5);
-  for (const name of ["Drop A.pdf", "Drop B.pdf", "One.pdf", "Two.pdf"]) {
+  // Middle-clicking a tab in the background closes it and leaves the open document alone.
+  await docs.getByRole("tab", { name: "Two.pdf", exact: true }).click({ button: "middle" });
+  await docs.getByRole("tab", { name: "Two.pdf", exact: true }).waitFor({ state: "detached" });
+  await docs.getByRole("tab", { name: "Drop A.pdf", selected: true }).waitFor();
+  assert.equal(await docs.getByRole("tab").count(), 4);
+  for (const name of ["Drop A.pdf", "Drop B.pdf", "One.pdf"]) {
     const close = docs.getByRole("button", { name: "Close " + name, exact: true });
     await close.click(); await close.waitFor({ state: "detached" });
   }
