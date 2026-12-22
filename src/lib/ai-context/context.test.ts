@@ -186,7 +186,7 @@ describe("context planning", () => {
     expect(result.document.evidence[0]?.page).toBe(1);
     expect(result.document.evidence.at(-1)?.page).toBe(30);
     expect(result.document.evidence.length).toBeLessThan(30);
-    expect(estimatedTokens({ document: result.document, messages: result.messages })).toBeLessThanOrEqual(4096 - 900 - 1024);
+    expect(estimatedTokens({ document: result.document, messages: result.messages })).toBeLessThanOrEqual(8192 - 900 - 1800);
     expect(result.notice).toContain("a sample of the document");
   });
 
@@ -238,8 +238,47 @@ describe("context planning", () => {
     const { pdf } = fixture(["Authentication uses a key."]);
     const result = await plan(pdf, "How does authentication work?", { history: Array<AiMessage>(40).fill({ role: "user", content: "history ".repeat(300) }) });
     expect(result).toMatchObject({ document: { evidence: [{ page: 1 }] } });
-    expect(estimatedTokens({ document: result.document, messages: result.messages })).toBeLessThanOrEqual(4096 - 900 - 1024);
-    expect(result.messages.length).toBeLessThan(5);
+    expect(estimatedTokens({ document: result.document, messages: result.messages })).toBeLessThanOrEqual(8192 - 900 - 1800);
+    expect(result.messages.length).toBeLessThan(10);
     await expect(plan(pdf, "Explain", { selection: { text: "界".repeat(10_000), page: 1 } })).rejects.toThrow(/selection won’t fit/);
+  });
+
+  it("includes medium PDFs in full for large-context providers and respects a model's reported window", async () => {
+    const { pdf } = fixture(Array.from({ length: 30 }, (_, i) => `Chapter ${i + 1}: ` + "Archival sales totals and figures. ".repeat(35)));
+    const full = await plan(pdf, "Summarize this document", { provider: "chatgpt" });
+    expect(full.document).toMatchObject({ scope: "summary", coverage: "full" });
+    expect(full.document.evidence).toHaveLength(30);
+    const largeRouter = await plan(pdf, "Summarize this document", { provider: "openrouter", contextLength: 131_072 });
+    expect(largeRouter.document).toMatchObject({ scope: "summary", coverage: "full" });
+    const smallRouter = await plan(pdf, "Summarize this document", { provider: "openrouter", contextLength: 4096 });
+    expect(smallRouter.document).toMatchObject({ scope: "summary", coverage: "sampled" });
+    expect(smallRouter.document.evidence.length).toBeLessThan(10);
+    expect(estimatedTokens({ document: smallRouter.document, messages: smallRouter.messages })).toBeLessThanOrEqual(4096 - 900 - 1024);
+  });
+
+  it("preserves recent conversation turns when answering follow-ups on long documents", async () => {
+    const { pdf } = fixture(Array.from({ length: 40 }, (_, i) => `Section ${i + 1}: ` + "Quarterly lighthouse inventory. ".repeat(40)));
+    const history: AiMessage[] = [
+      { role: "user", content: "What did section 1 say?" },
+      { role: "assistant", content: "Section 1 covered lighthouse inventory." },
+    ];
+    const sampled = await plan(pdf, "Summarize this document", { provider: "custom", contextLength: 8192, history });
+    expect(sampled.messages.slice(0, 2)).toEqual(history);
+    const targeted = await plan(pdf, "Tell me about lighthouse inventory", { provider: "custom", contextLength: 8192, history });
+    expect(targeted.messages.slice(0, 2)).toEqual(history);
+  });
+
+  it("keeps large multibyte payloads within the IPC contract and trims a single oversized passage on tiny windows", async () => {
+    const { pdf } = fixture(Array.from({ length: 300 }, () => "測".repeat(900)));
+    const result = await plan(pdf, "Summarize this document", { provider: "gemini", contextLength: 1_000_000 });
+    const bytes = new TextEncoder().encode(JSON.stringify({ id: "req-1", provider: "gemini", model: "gemini-2.5-flash",
+      document: result.document, messages: result.messages })).byteLength;
+    expect(bytes).toBeLessThanOrEqual(550_000);
+    expect(result.document.evidence.length).toBeLessThanOrEqual(256);
+    const emojiPdf = fixture(["😀".repeat(1200)]).pdf;
+    const tiny = await plan(emojiPdf, "Summarize this document", { provider: "custom", contextLength: 3000 });
+    expect(tiny.document.evidence).toHaveLength(1);
+    expect(tiny.document.evidence[0].text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(tiny.document.evidence[0].text.length).toBeLessThanOrEqual(2000);
   });
 });

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { saveAiPreference } from "./ai";
+import { saveAiPreference, saveModelContext } from "./ai";
 import { ModelPicker } from "./OpenRouterSettings";
 
 // Model IDs vary by server ("llama3.1:8b", "glm-5", "accounts/x/models/y"); only spaces and control characters are ruled out.
@@ -20,7 +20,10 @@ export function CustomEndpointSettings({ ai, status, onStatus }: { ai: FolioAi; 
       const result = await ai.customEndpoint(action, input);
       if (!result.ok || !result.status) { setError(result.error || "Couldn't update the endpoint."); return; }
       // A model ID belongs to one server, so a new address starts with a fresh choice.
-      if (result.status.baseUrl !== status.baseUrl) saveAiPreference("folio:ai-model:custom", "");
+      if (result.status.baseUrl !== status.baseUrl) {
+        saveModelContext("folio:ai-model:custom", "", null);
+        saveAiPreference("folio:ai-model:custom", "");
+      }
       onStatus(result.status);
       setEditing(false);
       setNotice(action === "check" ? "Connection verified." : "");

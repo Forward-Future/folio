@@ -1880,7 +1880,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
           onOpen={(v, blob) => tabs.open([{ kind: "blob", name: v.name, blob }])}
           onDownload={(v, blob) => saveBlob(blob, v.name.replace(/\.pdf$/i, "") + ` (v${v.number}).pdf`)}
           onClose={() => setHistoryOpen(false)} />}
-        {doc && active && aiOpen && !focus && (
+        {doc && aiOpen && !focus && (
           <AiPanel
             key={`${doc.pdf.loadingTask.docId}:${doc.encrypted ? 0 : chatGeneration}`}
             pdf={doc.pdf}

@@ -2,6 +2,7 @@ import type { AiProvider } from "../../ai";
 import type { PDFDocumentProxy } from "../../pdf";
 import { ocrSession } from "../ocr/session/OcrSession";
 import { prepareDocument } from "./document";
+import { MAX_EVIDENCE_SOURCES } from "./evidence";
 import { passages, type Passage } from "./passages";
 
 export type EvidenceSource = { id: string; page: number; text: string; recognized: boolean };
@@ -19,13 +20,23 @@ export type EvidenceReference = Pick<EvidenceSource, "id" | "page">;
 export type EvidenceRegistry = { revision: string; sources: EvidenceReference[] };
 export class ContextError extends Error {}
 
-const MAX_SOURCES = 24;
+const MAX_TARGETED_SOURCES = 24;
+const MAX_SELECTION_SOURCES = 24;
+const MAX_SAMPLED_SOURCES = 48;
 const MAX_NAME = 512;
 export const MAX_QUESTION = 4_000;
 export const WHOLE_DOCUMENT_PROMPTS = ["Summarize this document", "What are the key takeaways?", "What questions does this leave open?"] as const;
 const wholeDocumentQuestions = new Set<string>(WHOLE_DOCUMENT_PROMPTS.map(prompt => prompt.toLowerCase()));
 const MAX_MESSAGE = 12_000;
-const FALLBACK_WINDOW: Record<AiProvider | "agy", number> = { chatgpt: 8192, agy: 8192, gemini: 8192, claude: 8192, openrouter: 8192, custom: 4096 };
+const MAX_HISTORY_MESSAGES = 12;
+const MAX_HISTORY_RESERVE_TOKENS = 12_000;
+// Leave headroom for id, provider, model and wrapper keys checked by the IPC contract.
+const MAX_REQUEST_BYTES = 550_000 - 2_048;
+const DEFAULT_WINDOW: Record<AiProvider | "agy", number> = {
+  chatgpt: 128_000, agy: 128_000, gemini: 128_000, claude: 128_000, openrouter: 16_384, custom: 8_192,
+};
+const encoder = new TextEncoder();
+const utf8Bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
 
 // JSON escaping and Unicode affect the wire size. This deliberately conservative
 // estimate leaves room for provider wrappers, system instructions and the answer.
@@ -45,28 +56,76 @@ function source(passage: Passage, index: number): EvidenceSource {
   return { id: `S${index + 1}`, page: passage.page, text: passage.text, recognized: passage.recognized };
 }
 
-function sample(items: Passage[], count: number) {
+function sample<T>(items: T[], count: number) {
   if (items.length <= count) return items;
   if (count === 1) return [items[Math.floor(items.length / 2)]];
   return Array.from({ length: count }, (_, i) => items[Math.round(i * (items.length - 1) / (count - 1))]);
+}
+
+function selectHistory(history: AiMessage[], tokenLimit: number, byteLimit: number) {
+  const picked: AiMessage[] = [];
+  let tokens = 0;
+  let bytes = 0;
+  for (const item of history.slice(-MAX_HISTORY_MESSAGES).reverse()) {
+    if (!item.content || item.content.length > MAX_MESSAGE) break;
+    const prior: AiMessage = { role: item.role, content: item.content };
+    const cost = estimatedTokens(prior) + 1;
+    const size = utf8Bytes(prior) + 1;
+    if (tokens + cost > tokenLimit || bytes + size > byteLimit) break;
+    picked.unshift(prior);
+    tokens += cost;
+    bytes += size;
+  }
+  while (picked.length && picked[0].role !== "user") {
+    const dropped = picked.shift()!;
+    tokens -= estimatedTokens(dropped) + 1;
+    bytes -= utf8Bytes(dropped) + 1;
+  }
+  return { picked, tokens, bytes };
+}
+
+function fitSinglePassage(passage: Passage, tokenLimit: number, byteLimit: number,
+  costOf: (p: Passage) => number, sizeOf: (p: Passage) => number): Passage | null {
+  const core: Passage = {
+    ...passage, start: passage.coreStart, end: passage.coreEnd,
+    text: passage.text.slice(passage.coreStart - passage.start, passage.coreEnd - passage.start),
+  };
+  if (core.text && costOf(core) <= tokenLimit && sizeOf(core) <= byteLimit) return core;
+  let low = 1, high = core.text.length, best: Passage | null = null;
+  while (low <= high) {
+    const rawMid = Math.floor((low + high) / 2);
+    const mid = /[\uD800-\uDBFF]/.test(core.text[rawMid - 1]) ? rawMid - 1 : rawMid;
+    if (mid === 0) { low = rawMid + 1; continue; }
+    const trimmed = { ...core, end: core.start + mid, coreEnd: core.start + mid, text: core.text.slice(0, mid) };
+    if (costOf(trimmed) <= tokenLimit && sizeOf(trimmed) <= byteLimit) {
+      best = trimmed;
+      low = rawMid + 1;
+    } else {
+      high = rawMid - 1;
+    }
+  }
+  return best?.text.trim() ? best : null;
 }
 
 export async function planContext(args: {
   pdf: PDFDocumentProxy;
   name: string;
   provider: AiProvider | "agy";
+  contextLength?: number | null;
   history: AiMessage[];
   question: string;
   selection?: SelectionScope | null;
   signal: AbortSignal;
   progress: (done: number, total: number) => void;
 }) {
-  const { pdf, name, provider, history, question, selection, signal, progress } = args;
+  const { pdf, name, provider, contextLength, history, question, selection, signal, progress } = args;
   signal.throwIfAborted();
   const strategy = queryStrategy(question, selection);
   const latest: AiMessage = { role: "user", content: question };
-  const window = FALLBACK_WINDOW[provider];
-  const budget = window - 900 - Math.min(1800, Math.floor(window / 4));
+  const window = contextLength && Number.isSafeInteger(contextLength) && contextLength > 0
+    ? contextLength : DEFAULT_WINDOW[provider];
+  const reserve = Math.min(900, Math.floor(window * 0.25)) + Math.min(1800, Math.floor(window / 4));
+  const budget = window - reserve;
   if (question.length > MAX_QUESTION) throw new ContextError("Shorten your question to 4,000 characters or fewer.");
   const messages = [latest];
   const document: EvidenceDocument = {
@@ -75,7 +134,9 @@ export async function planContext(args: {
     coverage: "full", evidence: [],
   };
   const notices: string[] = [];
-  if (estimatedTokens({ document, messages }) > budget) {
+  const baseTokens = estimatedTokens({ document, messages });
+  const baseBytes = utf8Bytes({ document, messages });
+  if (baseTokens > budget || baseBytes > MAX_REQUEST_BYTES) {
     throw new ContextError("This question exceeds the model’s context budget. Try a shorter question or another model.");
   }
   let candidates: Passage[];
@@ -85,7 +146,7 @@ export async function planContext(args: {
     // Never index or inspect another page for this scope.
     const session = ocrSession(pdf);
     const selected = selection.passages ?? [selection];
-    if (selected.length > MAX_SOURCES || selected.reduce((sum, part) => sum + part.text.length, 0) > MAX_SOURCES * 1800) {
+    if (selected.length > MAX_SELECTION_SOURCES || selected.reduce((sum, part) => sum + part.text.length, 0) > MAX_SELECTION_SOURCES * 1800) {
       throw new ContextError("This selection is too long. Select a shorter passage and try again.");
     }
     candidates = selected.flatMap(({ text, page }) => {
@@ -105,7 +166,7 @@ export async function planContext(args: {
       document.coverage = "partial";
       notices.push("Recognized text changed while preparing this question. Ask again for the latest text.");
     };
-    const matches = strategy === "targeted" ? await index.search(question, signal) : [];
+    const matches = strategy === "targeted" ? await index.search(question, signal, MAX_TARGETED_SOURCES) : [];
     fallback = strategy === "targeted" && !matches.length;
     if (fallback) {
       document.scope = "summary";
@@ -129,33 +190,68 @@ export async function planContext(args: {
   }
   signal.throwIfAborted();
 
-  const baseCost = estimatedTokens({ document, messages });
-  const costOf = (passage: Passage) => estimatedTokens(source(passage, MAX_SOURCES)) + 1;
-  let left = budget - baseCost;
   if (!candidates.length) throw new ContextError(selection ? "No readable text was found in the selection."
     : "No searchable text was found in this PDF. Try again after text recognition finishes.");
-  if (exhaustive && (candidates.length > MAX_SOURCES || candidates.reduce((sum, candidate) => sum + costOf(candidate), 0) > left)) {
-    if (strategy === "selection") throw new ContextError("This selection won’t fit in the model’s context. Select a shorter passage or choose another model.");
-    if (document.coverage === "full") document.coverage = "sampled";
-    notices.push(fallback ? "The available excerpts are a sample of the document."
-      : "This summary samples passages across the document. It does not cover every passage.");
-    for (let count = Math.min(MAX_SOURCES, candidates.length); count >= 1; count--) {
-      const sampled = sample(candidates, count);
-      if (sampled.reduce((sum, candidate) => sum + costOf(candidate), 0) <= left) {
-        candidates = sampled;
-        break;
+
+  const costOf = (passage: Passage) => estimatedTokens(source(passage, MAX_EVIDENCE_SOURCES - 1)) + 1;
+  const sizeOf = (passage: Passage) => utf8Bytes(source(passage, MAX_EVIDENCE_SOURCES - 1)) + 1;
+  const totalLeft = budget - baseTokens;
+  const totalBytesLeft = MAX_REQUEST_BYTES - baseBytes;
+  // Hold a share of the budget for recent turns so long documents do not erase follow-up context.
+  const reserved = strategy === "selection" ? { tokens: 0, bytes: 0 }
+    : selectHistory(history, Math.min(MAX_HISTORY_RESERVE_TOKENS, Math.floor(totalLeft * 0.25)), Math.floor(totalBytesLeft * 0.25));
+  let left = totalLeft - reserved.tokens;
+  let bytesLeft = totalBytesLeft - reserved.bytes;
+
+  const maxCount = strategy === "selection" ? MAX_SELECTION_SOURCES
+    : exhaustive ? MAX_EVIDENCE_SOURCES : MAX_TARGETED_SOURCES;
+  let measured = candidates.map(passage => ({ passage, cost: costOf(passage), size: sizeOf(passage) }));
+  if (exhaustive) {
+    const neededTokens = measured.reduce((sum, entry) => sum + entry.cost, 0);
+    const neededBytes = measured.reduce((sum, entry) => sum + entry.size, 0);
+    if (measured.length > maxCount || neededTokens > left || neededBytes > bytesLeft) {
+      if (strategy === "selection") throw new ContextError("This selection won’t fit in the model’s context. Select a shorter passage or choose another model.");
+      if (document.coverage === "full") document.coverage = "sampled";
+      notices.push(fallback ? "The available excerpts are a sample of the document."
+        : "This summary samples passages across the document. It does not cover every passage.");
+      let low = 1, high = Math.min(MAX_SAMPLED_SOURCES, measured.length), best: typeof measured = [];
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const sampled = sample(measured, mid);
+        const tokens = sampled.reduce((sum, entry) => sum + entry.cost, 0);
+        const bytes = sampled.reduce((sum, entry) => sum + entry.size, 0);
+        if (tokens <= left && bytes <= bytesLeft) {
+          best = sampled;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
       }
-      if (count === 1) candidates = [];
+      measured = best.length ? best : [measured[Math.floor(measured.length / 2)]];
     }
   }
 
   const chosen: Passage[] = [];
   let skipped = false;
-  for (const passage of candidates) {
-    const cost = costOf(passage);
-    if (cost > left || chosen.length === MAX_SOURCES) { skipped = true; continue; }
+  for (const { passage, cost, size } of measured) {
+    if (cost > left || size > bytesLeft || chosen.length === maxCount) { skipped = true; continue; }
     chosen.push(passage);
     left -= cost;
+    bytesLeft -= size;
+  }
+  // On tiny context windows (especially with multibyte scripts), give up the history reserve or overlap before failing.
+  if (!chosen.length && strategy !== "selection") {
+    const first = measured[0];
+    if (first.cost <= totalLeft && first.size <= totalBytesLeft) {
+      chosen.push(first.passage);
+      skipped = measured.length > 1;
+    } else {
+      const trimmed = fitSinglePassage(first.passage, totalLeft, totalBytesLeft, costOf, sizeOf);
+      if (trimmed) {
+        chosen.push(trimmed);
+        skipped = true;
+      }
+    }
   }
   document.evidence = chosen.map((passage, i) => {
     const adjacent = chosen.filter(other => other.page === passage.page && other !== passage);
@@ -163,22 +259,15 @@ export async function planContext(args: {
     const end = adjacent.some(other => other.coreStart === passage.coreEnd) ? passage.coreEnd : passage.end;
     return source({ ...passage, text: passage.text.slice(start - passage.start, end - passage.start) }, i);
   });
-  if (skipped) notices.push("Some matching passages were omitted to fit the model’s context.");
+  if (skipped && !exhaustive) notices.push("Some matching passages were omitted to fit the model’s context.");
   if (!document.evidence.length) {
     throw new ContextError("The available passage won’t fit in the model’s context. Try a shorter question or choose another model.");
   }
   // Earlier replies may quote pages outside the selection.
   if (strategy === "targeted" || strategy === "summary") {
-    for (const item of history.slice(-12).reverse()) {
-      if (!item.content || item.content.length > MAX_MESSAGE) break;
-      const prior = { role: item.role, content: item.content };
-      const cost = estimatedTokens(prior) + 1;
-      if (cost > left) break;
-      messages.unshift(prior);
-      left -= cost;
-    }
-    const firstUser = messages.findIndex(message => message.role === "user");
-    if (firstUser > 0) messages.splice(0, firstUser);
+    const remainingTokens = Math.max(0, budget - estimatedTokens({ document, messages }));
+    const remainingBytes = Math.max(0, MAX_REQUEST_BYTES - utf8Bytes({ document, messages }));
+    messages.unshift(...selectHistory(history, remainingTokens, remainingBytes).picked);
   }
   return { document, messages, notice: notices.join(" ") || undefined };
 }

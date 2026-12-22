@@ -4,8 +4,9 @@ import { Icon } from "./icons";
 import { copyText } from "./clipboard";
 import type { PDFDocumentProxy } from "./pdf";
 import { getAiHistory, saveAiHistory } from "./recent";
+import { formatEvidenceText } from "./lib/ai-context/evidence";
 import { ContextError, MAX_QUESTION, planContext, WHOLE_DOCUMENT_PROMPTS, type EvidenceRegistry, type SelectedPassage } from "./lib/ai-context/planner";
-import { AGY_URL, CLAUDE_CODE_URL, PROVIDERS, savedGeminiMode, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL } from "./ai";
+import { AGY_URL, CLAUDE_CODE_URL, PROVIDERS, savedGeminiMode, savedModelContext, savedProvider, saveAiPreference, signInChatGPT, subscribeAiPreferences, USAGE_URL } from "./ai";
 import { Modal } from "./Dialogs";
 import { readSetting } from "./preferences";
 
@@ -118,6 +119,7 @@ export function AiPanel({ pdf, docId, revision, persist, docName, context, onCle
   const savedModel = useSyncExternalStore(subscribeAiPreferences, () => readSetting(modelKey) ?? "");
   const model = askProvider === "chatgpt" && models.length && !models.some(m => m.id === savedModel) ? models[0].id
     : askProvider === "agy" && savedModel && !agyModels.some(m => m.id === savedModel) ? "" : savedModel;
+  const contextLength = useSyncExternalStore(subscribeAiPreferences, () => savedModelContext(modelKey, model));
   const [messages, setMessages] = useState<Message[]>(() => conversations.get(docId)?.messages ?? []);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -257,7 +259,7 @@ export function AiPanel({ pdf, docId, revision, persist, docName, context, onCle
     onClearContext();
     try {
       if (!context) setProgress({ done: 0, total: pdf.numPages });
-      const plan = await planContext({ pdf, name: docName, provider: askProvider, question: turn.content, history,
+      const plan = await planContext({ pdf, name: docName, provider: askProvider, contextLength, question: turn.content, history,
         selection: context, signal: controller.signal, progress: (done, total) => setProgress({ done, total }) });
       if (busyRef.current !== id || controller.signal.aborted) return;
       preparing.current = null;
@@ -279,7 +281,7 @@ export function AiPanel({ pdf, docId, revision, persist, docName, context, onCle
         return next;
       });
     }
-  }, [ai, pdf, context, messages, askProvider, model, docName, revision, onClearContext, ready]);
+  }, [ai, pdf, context, messages, askProvider, model, contextLength, docName, revision, onClearContext, ready]);
 
   const signIn = async () => {
     if (!ai) return;
@@ -418,15 +420,18 @@ export function AiPanel({ pdf, docId, revision, persist, docName, context, onCle
                       <button className="btn primary" onClick={signIn}>Continue with ChatGPT</button>
                     )}
                   </div>
-                ) : m.content ? (
-                  <>
-                    <Suspense fallback={<p style={{ whiteSpace: "pre-wrap" }}>{m.content}</p>}>
-                      <AiMarkdown text={m.content} onPage={onGoToPage} pages={pdf.numPages}
-                        sources={m.evidence && (m.evidence.revision === revision ? m.evidence.sources : [])} />
-                    </Suspense>
-                    {(!busy || i < messages.length - 1) && <CopyResponse text={m.content} />}
-                  </>
-                ) : (
+                ) : m.content ? (() => {
+                  const sources = m.evidence && (m.evidence.revision === revision ? m.evidence.sources : []);
+                  const copied = sources?.length ? formatEvidenceText(m.content, sources, pdf.numPages) : m.content;
+                  return (
+                    <>
+                      <Suspense fallback={<p style={{ whiteSpace: "pre-wrap" }}>{m.content}</p>}>
+                        <AiMarkdown text={m.content} onPage={onGoToPage} pages={pdf.numPages} sources={sources} />
+                      </Suspense>
+                      {(!busy || i < messages.length - 1) && <CopyResponse text={copied} />}
+                    </>
+                  );
+                })() : (
                   <div className="typing" aria-label="Thinking"><span /><span /><span /></div>
                 )}
               </div>

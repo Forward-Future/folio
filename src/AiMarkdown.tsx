@@ -4,7 +4,7 @@ import remarkMath from "remark-math";
 import remarkBreaks from "remark-breaks";
 import rehypeKatex from "rehype-katex";
 import { normalizeMathDelimiters } from "./chatMath";
-import { evidenceSource } from "./lib/ai-context/evidence";
+import { evidenceLabel, evidenceSource } from "./lib/ai-context/evidence";
 import type { EvidenceReference } from "./lib/ai-context/planner";
 import "katex/dist/katex.min.css";
 
@@ -32,7 +32,7 @@ function remarkPageReferences({ sources, pages }: { sources?: EvidenceReference[
           if (!Number.isSafeInteger(page) || page < 1 || page > pages) continue;
           if (match.index > last) parts.push({ type: "text", value: child.value.slice(last, match.index) });
           parts.push({ type: "link", url: "#folio-page-" + page, data: { hProperties: { "data-folio-page": String(page) } },
-            children: [{ type: "text", value: source ? "[" + source.id + " · p. " + page + "]" : match[0] }] });
+            children: [{ type: "text", value: source ? evidenceLabel(source) : match[0] }] });
           last = match.index + match[0].length;
         }
         if (last < child.value.length) parts.push({ type: "text", value: child.value.slice(last) });

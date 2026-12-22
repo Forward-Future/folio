@@ -272,8 +272,9 @@ On macOS, use `⌘` wherever this table says `Ctrl`. Press `?` with a document o
 - Automatic OCR reads scanned pages on your device using the scan languages selected in Settings. Recognized text becomes available for selection,
   document search and Ask AI. Saving a copy adds a searchable text layer when the file can safely be rewritten.
   Pages whose text the export font cannot represent stay available for recognition when reopened.
-- Ask AI searches extracted PDF text locally and sends relevant excerpts. If some pages could not be searched,
-  Folio reports the limit. Check the cited pages to verify the answer.
+- Ask AI searches extracted PDF text locally and sends relevant excerpts for specific questions. For whole-document
+  questions, it includes the full text when it fits the model's context limit, or sampled excerpts across the document.
+  If some pages could not be searched, Folio reports the limit. Check the cited pages to verify the answer.
 - Folio opens PDFs up to 300 MiB and 10,000 pages. Webpage conversion uses a separate session, so pages behind a
   login may not load. Desktop URL imports need a direct connection or an HTTP(S) system proxy that accepts
   numeric-address tunnels. Local-network access requires approval for the requested origin.
@@ -324,8 +325,8 @@ network requests only to:
 - open a link you give it (a webpage is loaded in a hidden, sandboxed window with its own temporary session, so no
   cookies or sign-ins are shared, and every permission is denied; its scripts run while it loads, as in any browser,
   and it's then printed to PDF), and
-- answer a question you ask in **Ask AI**. Only then, the filename, relevant excerpts, and any recent conversation turns
-  used for context go to the provider you chose: OpenAI for ChatGPT, Anthropic through your installed Claude Code,
+- answer a question you ask in **Ask AI**. Only then, the filename, the document text or excerpts sent for your question,
+  and any recent conversation turns used for context go to the provider you chose: OpenAI for ChatGPT, Anthropic through your installed Claude Code,
   Google for Gemini (directly or through your installed Antigravity CLI), OpenRouter and the provider serving your
   chosen OpenRouter model, or the custom endpoint you entered. Their privacy terms apply to that data.
 

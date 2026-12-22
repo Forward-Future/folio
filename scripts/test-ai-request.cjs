@@ -23,8 +23,12 @@ test("the IPC contract checks source IDs, scope, structure and payload size", ()
     req => { req.messages[0].content = "x".repeat(4001); },
     req => { req.messages.unshift({ role: "assistant", content: "another page" }); },
     req => {
-      req.document.scope = "targeted";
-      req.messages.unshift(...Array(10).fill({ role: "user", content: "測".repeat(12_000) }));
+      req.document.scope = "summary";
+      req.document.evidence = Array.from({ length: 257 }, (_, i) => ({ id: `S${i + 1}`, page: i + 1, text: "ok", recognized: false }));
+    },
+    req => {
+      req.document.scope = "summary";
+      req.document.evidence = Array.from({ length: 250 }, (_, i) => ({ id: `S${i + 1}`, page: i + 1, text: "測".repeat(800), recognized: false }));
     },
   ]) {
     const modified = structuredClone(request);
