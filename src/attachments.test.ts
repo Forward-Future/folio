@@ -1,9 +1,184 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PDFDocument, PDFHexString, PDFName, PDFRef, PDFString } from "pdf-lib";
-import { AttachmentError, attachmentBytes, firstAttachments, listAttachments, plainText, readAttachment, readWithin, runsWhenOpened, saveName } from "./attachments";
+import { AttachmentError, attachmentBytes, firstAttachments, listAttachments, pageAttachments, plainText, readAttachment,
+  readWithin, runsWhenOpened, saveName, scanAttachments, type AttachmentScan } from "./attachments";
 import { protectedByOwner } from "./testing/fixtures";
 import { handPdf, pack, streamOf, withAttachment } from "./testing/handPdf";
 import { openPdf } from "./testing/pdfjs";
+
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+};
+const flushScan = () => new Promise(resolve => setTimeout(resolve, 0));
+const readyToScan = () => ({ onePageRendered: Promise.resolve(), pagesPromise: Promise.resolve() });
+const pageFile = { id: "page:2:8R", page: 2, name: "notes.txt", description: "" };
+const scanPdf = () => ({ numPages: 3, getData: vi.fn(async () => new Uint8Array()),
+  getAttachments: vi.fn(async () => new Map([["doc", { filename: "original.txt", description: "" }]])),
+  getPage: vi.fn(async (page: number) => ({ ref: { num: page + 2, gen: 0 }, getAnnotations: vi.fn() })) });
+// A scanner-only stub omits the unrelated methods the viewer uses.
+const scanStub = (pdf: ReturnType<typeof scanPdf>) => pdf as unknown as Parameters<typeof scanAttachments>[0];
+const discovery = () => vi.fn<NonNullable<Parameters<typeof scanAttachments>[5]>>().mockResolvedValue({ files: [pageFile], more: false, partial: false });
+
+describe("page attachment discovery", () => {
+  it.each(["loading", "running", "saving", "refusal", "close"])("prioritizes Save without overlapping workers (%s)", async phase => {
+    const pdf = scanPdf(), bytes = deferred<Uint8Array<ArrayBuffer>>(), controller = new AbortController(), states: AttachmentScan[] = [];
+    pdf.getData.mockImplementation(() => Promise.resolve(new Uint8Array([42])));
+    if (phase === "loading") pdf.getData.mockReturnValueOnce(bytes.promise);
+    const events: string[] = [];
+    let finishSave!: () => void;
+    vi.stubGlobal("Worker", class {
+      name = "";
+      onmessage!: (event: { data: unknown }) => void;
+      postMessage(data: { source: Uint8Array; pages?: unknown }, transfer: Transferable[]) {
+        const copy = structuredClone(data.source, { transfer });
+        this.name = data.pages ? "scan" : "save";
+        events.push(this.name + ":" + copy[0]);
+        if (!data.pages) finishSave = () => this.onmessage({ data: phase === "refusal" ? { error: "refused" } : { result: new Blob(["ok"]) } });
+        else if (events.includes("stop save")) this.onmessage({ data: { result: { files: [pageFile], partial: false, more: false } } });
+      }
+      terminate() { events.push("stop " + this.name); }
+    });
+    try {
+      const render = deferred<void>();
+      const done = scanAttachments(scanStub(pdf), { ...readyToScan(), onePageRendered: render.promise }, controller.signal, s => states.push(s));
+      if (phase !== "saving") render.resolve();
+      await flushScan();
+      expect(states.at(-1)?.files[0].id).toBe("doc");
+      const save = readAttachment(pdf, states.at(-1)!.files[0], controller.signal);
+      render.resolve();
+      bytes.resolve(new Uint8Array([42]));
+      await flushScan();
+      const interrupted = phase === "loading" || phase === "saving" ? [] : ["scan:42", "stop scan"];
+      expect(events).toEqual([...interrupted, "save:42"]);
+      expect(pdf.getData).toHaveBeenCalledTimes(interrupted.length ? 2 : 1);
+      if (phase === "close") {
+        controller.abort();
+        await expect(save).rejects.toMatchObject({ name: "AbortError" });
+        await done;
+        expect(events).toEqual([...interrupted, "save:42", "stop save"]);
+        expect(pdf.getData).toHaveBeenCalledTimes(2);
+        return;
+      }
+      finishSave();
+      if (phase === "refusal") await expect(save).rejects.toThrow("refused");
+      else expect(await (await save).text()).toBe("ok");
+      await done;
+      expect(events).toEqual([...interrupted, "save:42", "stop save", "scan:42", "stop scan"]);
+      expect(states.at(-1)).toMatchObject({ state: "complete", files: [{ id: "doc" }, pageFile] });
+    } finally { controller.abort(); vi.unstubAllGlobals(); }
+  });
+  it("publishes documents before render, waits for listing, and collects page references sequentially", async () => {
+    const pdf = scanPdf(), listing = deferred<void>(), render = deferred<void>(), first = deferred<void>(), requested = deferred<void>();
+    const documents = await pdf.getAttachments(), states: AttachmentScan[] = [], discover = discovery();
+    pdf.getAttachments.mockImplementation(async () => { await listing.promise; return documents; });
+    pdf.getPage.mockImplementation(async page => { if (page === 1) { requested.resolve(); await first.promise; } return { ref: { num: page + 2, gen: 0 }, getAnnotations: vi.fn() }; });
+    const done = scanAttachments(scanStub(pdf), { ...readyToScan(), onePageRendered: render.promise }, new AbortController().signal, s => states.push(s), 5, discover);
+    await flushScan(); expect(pdf.getPage).not.toHaveBeenCalled();
+    listing.resolve(); await flushScan();
+    expect(states.at(-1)).toMatchObject({ state: "pending", files: [{ id: "doc" }] });
+    expect(pdf.getPage).not.toHaveBeenCalled(); render.resolve(); await requested.promise;
+    expect(pdf.getPage.mock.calls).toEqual([[1]]); first.resolve(); await done;
+    expect(pdf.getPage.mock.calls).toEqual([[1], [2], [3]]);
+    for (const result of pdf.getPage.mock.results) expect((await result.value).getAnnotations).not.toHaveBeenCalled();
+    expect(discover.mock.calls[0].slice(1)).toEqual([[{ num: 3, gen: 0 }, { num: 4, gen: 0 }, { num: 5, gen: 0 }], expect.any(AbortSignal), 4]);
+    expect(states.at(-1)).toMatchObject({ state: "complete", files: [{ id: "doc" }, pageFile], partial: false });
+  });
+  it("retains document rows without page work when render is absent, rejects, or initialization fails", async () => {
+    for (const failure of ["absent", "render", "initialization"]) {
+      const pdf = scanPdf(), discover = discovery(), states: AttachmentScan[] = [];
+      const ready = failure === "absent" ? undefined : {
+        onePageRendered: failure === "render" ? Promise.reject(Error()) : new Promise(() => {}),
+        pagesPromise: failure === "initialization" ? Promise.reject(Error()) : Promise.resolve(),
+      };
+      await scanAttachments(scanStub(pdf), ready, new AbortController().signal, s => states.push(s), 5, discover);
+      expect(pdf.getPage).not.toHaveBeenCalled(); expect(discover).not.toHaveBeenCalled();
+      expect(states.at(-1)).toMatchObject({ state: "partial", files: [{ id: "doc" }], partial: true });
+    }
+  });
+  it("retains observed failures alongside later page rows and truncation", async () => {
+    const pdf = scanPdf(), discover = discovery(), states: AttachmentScan[] = [];
+    pdf.getAttachments.mockRejectedValue(Error()); pdf.getPage.mockRejectedValueOnce(Error());
+    discover.mockResolvedValue({ files: [pageFile], more: true, partial: false });
+    await scanAttachments(scanStub(pdf), readyToScan(), new AbortController().signal, s => states.push(s), 1, discover);
+    expect(discover.mock.calls[0][1]).toEqual([null, { num: 4, gen: 0 }, { num: 5, gen: 0 }]);
+    expect(states.at(-1)).toMatchObject({ state: "truncated", files: [pageFile], more: true, partial: true });
+  });
+  it("uses the remaining allowance and preserves documents when metadata fails", async () => {
+    for (const outcome of ["empty", "exact", "overflow", "failure"] as const) {
+      const pdf = scanPdf(), discover = discovery(), states: AttachmentScan[] = [];
+      if (outcome === "failure") discover.mockRejectedValue(Error());
+      else discover.mockResolvedValue({ files: outcome === "empty" ? [] : [pageFile], more: outcome === "overflow", partial: false });
+      await scanAttachments(scanStub(pdf), readyToScan(), new AbortController().signal, s => states.push(s), 2, discover);
+      expect(discover.mock.calls[0][3]).toBe(1);
+      expect(states.at(-1)).toMatchObject({
+        state: outcome === "failure" ? "partial" : outcome === "overflow" ? "truncated" : "complete",
+        files: [{ id: "doc" }, ...(outcome === "empty" || outcome === "failure" ? [] : [pageFile])],
+        more: outcome === "overflow",
+      });
+    }
+  });
+  it("reports truncation without scanning ready pages when the allowance is zero", async () => {
+    const pdf = scanPdf(), discover = discovery(), publish = vi.fn();
+    await scanAttachments(scanStub(pdf), readyToScan(), new AbortController().signal, publish, 0, discover);
+    expect(publish).toHaveBeenLastCalledWith({ state: "truncated", files: [], more: true, partial: false });
+    expect(pdf.getPage).not.toHaveBeenCalled(); expect(discover).not.toHaveBeenCalled();
+  });
+  it("discards readiness, page references, and metadata that settle after cancellation", async () => {
+    for (const held of ["listing", "render", "page", "metadata"]) {
+      const pdf = scanPdf(), wait = deferred<void>(), reached = deferred<void>(), discover = discovery(), controller = new AbortController(), states: AttachmentScan[] = [];
+      const ready = { ...readyToScan(), onePageRendered: held === "render" ? wait.promise : Promise.resolve() };
+      if (held === "listing") pdf.getAttachments.mockImplementation(async () => { reached.resolve(); await wait.promise; return new Map(); });
+      if (held === "page") pdf.getPage.mockImplementation(async () => { reached.resolve(); await wait.promise; return { ref: { num: 3, gen: 0 }, getAnnotations: vi.fn() }; });
+      if (held === "metadata") discover.mockImplementation(async () => { reached.resolve(); await wait.promise; return { files: [pageFile], more: false, partial: false }; });
+      const done = scanAttachments(scanStub(pdf), ready, controller.signal, s => states.push(s), 5, discover);
+      if (held === "render") await flushScan(); else await reached.promise;
+      controller.abort(); const publications = states.length, requests = pdf.getPage.mock.calls.length;
+      const settled = await Promise.race([done.then(() => true), flushScan().then(() => false)]);
+      wait.resolve();
+      await flushScan();
+      expect(settled).toBe(true);
+      expect(states).toHaveLength(publications);
+      expect(pdf.getPage.mock.calls).toHaveLength(requests);
+    }
+  });
+  it.each(["listing", "page"])("settles when the %s stalls and ignores late results", async stage => {
+    vi.useFakeTimers();
+    const pdf = scanPdf(), wait = deferred<void>(), discover = discovery(), states: AttachmentScan[] = [];
+    if (stage === "listing") pdf.getAttachments.mockImplementation(async () => { await wait.promise; return new Map(); });
+    else pdf.getPage.mockImplementation(async () => { await wait.promise; return { ref: { num: 3, gen: 0 }, getAnnotations: vi.fn() }; });
+    try {
+      let settled = false;
+      const done = scanAttachments(scanStub(pdf), readyToScan(), new AbortController().signal, s => states.push(s), 5, discover)
+        .then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(settled).toBe(true);
+      expect(states.at(-1)).toMatchObject({ state: "partial", partial: true, files: stage === "listing" ? [] : [{ id: "doc" }] });
+      const publications = states.length;
+      wait.resolve();
+      await done;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(states).toHaveLength(publications);
+      expect(pdf.getPage).toHaveBeenCalledTimes(stage === "listing" ? 0 : 1);
+      expect(discover).not.toHaveBeenCalled();
+    } finally { wait.resolve(); vi.useRealTimers(); }
+  });
+  // The first PDF.js load can take over five seconds on Windows CI.
+  it("does not request full annotation metadata on a dense offscreen page", { timeout: 15_000 }, async () => {
+    const pdf = await openPdf(handPdf({
+      ...withAttachment(),
+      2: "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>",
+      7: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [${"8 0 R ".repeat(501)}] >>`,
+      8: "<< /Type /Annot /Subtype /Text /Rect [0 0 20 20] >>",
+    }));
+    try {
+      const list = vi.spyOn(await pdf.getPage(2), "getAnnotations").mockResolvedValue([]), states: AttachmentScan[] = [];
+      await scanAttachments(pdf, readyToScan(), new AbortController().signal, s => states.push(s), 500, async (source, pages, _signal, limit) => pageAttachments(await source, pages, limit));
+      expect(list).not.toHaveBeenCalled(); expect(states.at(-1)).toMatchObject({ files: [{ name: "a.txt" }], partial: true });
+    } finally { await pdf.loadingTask.destroy(); }
+  });
+});
 
 // Every byte value, so a text decoding or a dropped filter anywhere on the way out would show.
 const binary = Uint8Array.from({ length: 1024 }, (_, i) => (i * 7) % 256);
@@ -30,7 +205,6 @@ const defaultTree = (pdf: PDFDocument, stream: PDFRef) => ({ Names: [PDFString.o
 const saved = async (file: Promise<Blob>) => Array.from(new Uint8Array(await (await file).arrayBuffer()));
 
 describe("document attachments", () => {
-  // The first open loads pdf.js and its worker, which can take over five seconds on Windows CI.
   it("lists the files embedded in the document with their names and descriptions", { timeout: 15_000 }, async () => {
     const pdf = await openPdf(await pdfWith([
       { name: "figures.bin", bytes: binary, description: "Raw figures" },
@@ -187,31 +361,31 @@ describe("document attachments", () => {
   });
 
   it("gives up on a PDF that takes too long, or whose document closes, and stops the work", async () => {
-    const worker = () => {
-      const made = { posted: 0, stopped: 0, postMessage() { made.posted++; }, terminate() { made.stopped++; }, onmessage: null, onerror: null };
-      return made;
-    };
+    const worker = () => ({ postMessage: vi.fn(), terminate: vi.fn(), onmessage: null, onerror: null });
     const listed = { id: "a.txt", name: "a.txt" };
     // The PDF's bytes never arrive: the wait for them counts.
     let started = 0;
-    const never = readAttachment(new Promise(() => {}), listed, new AbortController().signal, 20, () => { started++; return worker(); });
+    const never = readAttachment({ getData: () => new Promise(() => {}) }, listed, new AbortController().signal, 20, () => { started++; return worker(); });
     await expect(never).rejects.toThrow("takes too long");
     await expect(never).rejects.toBeInstanceOf(AttachmentError);
     expect(started).toBe(0);
-    // They arrive, and reading them never ends.
-    const slow = worker();
-    await expect(readAttachment(Promise.resolve(new Uint8Array(4)), listed, new AbortController().signal, 20, () => slow)).rejects.toThrow("takes too long");
-    expect(slow).toMatchObject({ posted: 1, stopped: 1 });
+    // The worker receives the page locator but never finishes reading.
+    const slow = worker(), source = new Uint8Array(4), locator = pageLocator(8, 1, 3, 7);
+    const page = { id: "page:1:8R7", name: "a.txt", page: 1, locator };
+    await expect(readAttachment({ getData: async () => source }, page, new AbortController().signal, 20, () => slow)).rejects.toThrow("takes too long");
+    expect(slow.postMessage).toHaveBeenCalledExactlyOnceWith({ source, id: page.id, name: page.name, locator }, [source.buffer]);
+    expect(slow.terminate).toHaveBeenCalledTimes(1);
     // The document closes while its file is being read, and while its bytes are still on their way.
     const closing = new AbortController(), reading = worker();
-    const closed = readAttachment(Promise.resolve(new Uint8Array(4)), listed, closing.signal, 5000, () => reading);
+    const closed = readAttachment({ getData: () => Promise.resolve(new Uint8Array(4)) }, listed, closing.signal, 5000, () => reading);
     await Promise.resolve();
     closing.abort(new Error("closed"));
     await expect(closed).rejects.toThrow("closed");
-    expect(reading).toMatchObject({ posted: 1, stopped: 1 });
+    expect(reading.postMessage).toHaveBeenCalledTimes(1);
+    expect(reading.terminate).toHaveBeenCalledTimes(1);
     const early = new AbortController();
     let arrive!: (bytes: Uint8Array) => void;
-    const waiting = readAttachment(new Promise(resolve => { arrive = resolve; }), listed, early.signal, 5000, () => { started++; return worker(); });
+    const waiting = readAttachment({ getData: () => new Promise(resolve => { arrive = resolve; }) }, listed, early.signal, 5000, () => { started++; return worker(); });
     early.abort(new Error("closed"));
     await expect(waiting).rejects.toThrow("closed");
     arrive(new Uint8Array(4));
@@ -279,4 +453,130 @@ describe("document attachments", () => {
     expect(saveName("\u05E9\u05DC\u05D5\u05DD.pdf")).toBe("\u05E9\u05DC\u05D5\u05DD.pdf");
     expect(saveName(undefined)).toBe("attachment");
   });
+});
+
+// The document entry and every page occurrence deliberately share a name and have distinct bytes.
+const pageFiles = () => ({
+  ...withAttachment(),
+  2: "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>",
+  3: "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [8 0 R 9 0 R 8 0 R] >>",
+  7: "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots 15 0 R >>",
+  8: "<< /Type /Annot /Subtype /FileAttachment /FS 10 0 R >>",
+  9: "<< /Type /Annot /Subtype /FileAttachment /FS << /F (a.txt) /EF << /F 12 0 R >> >> >>",
+  10: "<< /Type /Filespec /F (a.txt) /EF << /F 11 0 R >> >>",
+  11: streamOf("FIRST"),
+  12: streamOf("SECOND"),
+  13: "<< /Type /Annot /Subtype /FileAttachment /FS 14 0 R >>",
+  14: "<< /Type /Filespec /F (a.txt) /EF << /F 16 0 R >> >>",
+  15: "[13 0 R]",
+  16: streamOf("LATER"),
+});
+const pageLocator = (annot = 8, page = 1, pageRef = 3, gen = 0) => ({ page, pageRef: { num: pageRef, gen: 0 }, annotRef: { num: annot, gen } });
+
+describe("saving page attachments", () => {
+  it("selects exact same-name siblings and page placements independently of the document entry", async () => {
+    const bytes = handPdf(pageFiles());
+    expect(await (await attachmentBytes(bytes, "a.txt", { name: "a.txt" })).text()).toBe("hello\n");
+    for (const [locator, contents] of [[pageLocator(), "FIRST"], [pageLocator(9), "SECOND"], [pageLocator(13, 2, 7), "LATER"]] as const) {
+      expect(await (await attachmentBytes(bytes, "unused", { name: "a.txt", locator })).text()).toBe(contents);
+    }
+  });
+
+  it("refuses wrong membership, generation, subtype, page type or expected name without falling back", async () => {
+    const objects = pageFiles(), bytes = handPdf(objects);
+    for (const locator of [pageLocator(13), pageLocator(8, 1, 2), pageLocator(8, 1, 3, 1), { ...pageLocator(), pageRef: { num: 3, gen: 1 } }]) {
+      await expect(attachmentBytes(bytes, "a.txt", { name: "a.txt", locator })).rejects.toThrow("can't save");
+    }
+    await expect(attachmentBytes(bytes, "a.txt", { name: "different.txt", locator: pageLocator() })).rejects.toThrow("can't save");
+    await expect(attachmentBytes(handPdf({ ...objects, 8: "<< /Subtype /Text /FS 10 0 R >>" }), "a.txt", { locator: pageLocator() })).rejects.toThrow("can't save");
+    const inherited = handPdf({ ...objects,
+      2: "<< /Type /Pages /Kids [3 0 R] /Count 1 /Annots [8 0 R] >>",
+      3: "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+    });
+    expect(await pageAttachments(inherited, [{ num: 3, gen: 0 }], 500)).toEqual({ files: [], more: false, partial: false });
+    await expect(attachmentBytes(inherited, "a.txt", { locator: pageLocator() })).rejects.toThrow("can't save");
+  });
+
+  it("uses the same raw and Flate byte limits, missing-content and filter refusals", async () => {
+    for (const packed of [false, true]) {
+      const bytes = handPdf({ ...pageFiles(), 11: streamOf(packed ? await pack(binary) : binary, packed ? "/Filter /FlateDecode" : "") });
+      expect(await saved(attachmentBytes(bytes, "a.txt", { locator: pageLocator(), limit: binary.length }))).toEqual(Array.from(binary));
+      await expect(attachmentBytes(bytes, "a.txt", { locator: pageLocator(), limit: binary.length - 1 })).rejects.toThrow("too large");
+    }
+    await expect(attachmentBytes(handPdf({ ...pageFiles(), 10: "<< /F (a.txt) >>" }), "a.txt", { locator: pageLocator() })).rejects.toThrow("no content");
+    await expect(attachmentBytes(handPdf({ ...pageFiles(), 11: streamOf("abc", "/Filter /ASCIIHexDecode") }), "a.txt", { locator: pageLocator() })).rejects.toThrow("can't save");
+    await expect(attachmentBytes(protectedByOwner, "a.txt", { locator: pageLocator() })).rejects.toThrow("protected PDF");
+  });
+});
+
+it("preserves a nonzero annotation generation from discovery through saving", async () => {
+  // Keep the object, references and xref entry in sync without shifting any byte offsets.
+  const raw = String.fromCharCode(...handPdf(pageFiles()));
+  const offset = String(raw.indexOf("8 0 obj")).padStart(10, "0");
+  const updated = raw.replaceAll("8 0 R", "8 7 R").replace("8 0 obj", "8 7 obj").replace(`${offset} 00000 n`, `${offset} 00007 n`);
+  const bytes = Uint8Array.from(updated, char => char.charCodeAt(0));
+  const [file] = (await pageAttachments(bytes, [{ num: 3, gen: 0 }], 500)).files;
+  expect(file.locator).toEqual(pageLocator(8, 1, 3, 7));
+  expect(await (await attachmentBytes(bytes, file.id, file)).text()).toBe("FIRST");
+  await expect(attachmentBytes(bytes, file.id, { locator: pageLocator() })).rejects.toThrow("can't save");
+});
+
+it("refuses an unavailable page row before starting a worker", async () => {
+  let started = false;
+  await expect(readAttachment({ getData: () => Promise.resolve(new Uint8Array()) }, { id: "synthetic", name: "a.txt", page: 1 }, new AbortController().signal, 100, () => {
+    started = true;
+    throw new Error("unexpected worker");
+  })).rejects.toThrow("no stable reference");
+  expect(started).toBe(false);
+});
+
+// Raw discovery reads metadata only: the invalid stream is a candidate until Save checks its contents.
+it("lists bounded page metadata without resolving embedded streams", async () => {
+  const bytes = handPdf({ ...pageFiles(),
+    8: "<< /Subtype /FileAttachment /FS 10 0 R /F 34 >>",
+    10: "<< /UF (folder/a.txt) /F (wrong.txt) /Desc (Page\\n one) /EF << /UF 99 0 R >> >>",
+  });
+  const listed = await pageAttachments(bytes, [{ num: 3, gen: 0 }, { num: 7, gen: 0 }], 500);
+  expect(listed).toMatchObject({ more: false, partial: false, files: [
+    { id: "page:1:8R", name: "a.txt", description: "Page one", page: 1, locator: pageLocator() },
+    { id: "page:1:9R", name: "a.txt", page: 1, locator: pageLocator(9) },
+    { id: "page:2:13R", name: "a.txt", page: 2, locator: pageLocator(13, 2, 7) },
+  ] });
+  expect(listed.files).toHaveLength(3);
+  expect(await pageAttachments(bytes, [{ num: 3, gen: 0 }], 2)).toMatchObject({ more: false, files: [{}, {}] });
+  expect(await pageAttachments(bytes, [{ num: 3, gen: 0 }, { num: 7, gen: 0 }], 2)).toMatchObject({ more: true, files: [{}, {}] });
+});
+
+it("lists direct annotations as disabled and keeps later pages after a missing page", async () => {
+  const bytes = handPdf({ ...pageFiles(),
+    3: "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /FileAttachment /FS << /F (run.exe) /Desc (Direct) >> >>] >>",
+  });
+  const listed = await pageAttachments(bytes, [{ num: 3, gen: 0 }, null, { num: 7, gen: 0 }], 500);
+  expect(listed).toMatchObject({ more: false, partial: true, files: [
+    { name: "run.exe", description: "Direct", page: 1 },
+    { name: "a.txt", page: 3, locator: pageLocator(13, 3, 7) },
+  ] });
+  expect(listed.files[0].locator).toBeUndefined();
+  expect(listed.files[0].id).toBe("page:1:unavailable:0");
+});
+
+it("stops after ten thousand raw annotation entries and retains earlier rows", async () => {
+  const bytes = handPdf({ ...pageFiles(),
+    3: `<< /Type /Page /Parent 2 0 R /Annots [${Array(500).fill("8 0 R").join(" ")}] >>`,
+  });
+  const pages = Array.from({ length: 20 }, () => ({ num: 3, gen: 0 }));
+  const exact = await pageAttachments(bytes, pages, 500);
+  expect(exact).toMatchObject({ more: false, partial: false });
+  expect(exact.files).toHaveLength(20);
+  const over = await pageAttachments(bytes, [...pages, { num: 7, gen: 0 }], 500);
+  expect(over).toMatchObject({ more: false, partial: true });
+  expect(over.files).toEqual(exact.files);
+});
+
+it("omits language tags from page descriptions just as PDF.js does for document files", async () => {
+  for (const desc of ["<1B656E55531B4E6F746573>", "<FEFF001B0065006E00550053001B004E006F007400650073>"]) {
+    const bytes = handPdf({ ...pageFiles(), 10: `<< /F (a.txt) /Desc ${desc} /EF << /F 11 0 R >> >>` });
+    const { files } = await pageAttachments(bytes, [{ num: 3, gen: 0 }], 500);
+    expect(files[0].description).toBe("Notes");
+  }
 });

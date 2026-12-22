@@ -22,7 +22,7 @@ import { SearchResults } from "./SearchResults";
 import { Icon, type IconName } from "./icons";
 import { Welcome } from "./Welcome";
 import { Sidebar, type SidebarTab } from "./Sidebar";
-import { AttachmentError, readAttachment, runsWhenOpened, type Attachment } from "./attachments";
+import { AttachmentError, readAttachment, runsWhenOpened, type Attachment, type AttachmentReady } from "./attachments";
 import { MarkupController, type Mark, type MarkupState } from "./markup";
 import { HighlightMenu, NoteBox, selectedPages, SelectionPopover, useTextSelection, type SelectionInfo } from "./Selection";
 import { NotesPanel } from "./NotesPanel";
@@ -113,6 +113,7 @@ interface OpenDoc {
   size: number;
   pdf: PDFDocumentProxy;
   markupReady: Promise<void>;
+  attachmentReady?: AttachmentReady;
   /** Used only in memory when reopening an annotated snapshot for organizing pages. */
   password?: string;
   /** Original library entry while content edits are held in memory. */
@@ -580,6 +581,9 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         setPinned(null);
         setAiContext(null);
         viewer.setDocument(pdf);
+        // The viewer replaces both promises when a different PDF opens.
+        next.attachmentReady = { onePageRendered: viewer.onePageRendered, pagesPromise: viewer.pagesPromise };
+        setSidebarTab(tab => tab === "files" ? "pages" : tab);
         unattached = undefined;
         linkRef.current!.setDocument(pdf, null);
         navigationRef.current!.reset();
@@ -1105,7 +1109,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     const save = attachmentSave.current = new AbortController();
     setSavingAttachment(true);
     try {
-      const bytes = await readAttachment(source.pdf.getData(), file, save.signal);
+      const bytes = await readAttachment(source.pdf, file, save.signal);
       if (save.signal.aborted || docRef.current !== source) return;
       // Without a type, Chromium guesses one from the bytes and adds its extension to a name that has none.
       saveBlob(new Blob([bytes], { type: "application/octet-stream" }), file.name);
@@ -1653,7 +1657,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         {doc && (
           <Sidebar
             key={doc.pdf.loadingTask.docId}
-            pdf={doc.pdf}
+            pdf={doc.pdf} attachmentReady={doc.attachmentReady}
             page={page}
             rotation={rotation}
             onSelectPage={goTo}
