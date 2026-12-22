@@ -19,6 +19,10 @@ interface Props {
   onTheme: (theme: "light" | "dark") => void;
   night: boolean;
   onNight: (on: boolean) => void;
+  reopenLast: boolean;
+  onReopenLast: (on: boolean) => void;
+  hideNavigation: boolean;
+  onHideNavigation: (on: boolean) => void;
   wheelPaging: boolean;
   onWheelPaging: (on: boolean) => void;
   scanLanguages: ScanLanguage[];
@@ -151,7 +155,8 @@ function StoredData() {
   </details>;
 }
 
-export function SettingsDialog({ initialSection = "General", theme, onTheme, night, onNight, wheelPaging, onWheelPaging, scanLanguages, onScanLanguages, onOpenChangelog, onClose }: Props) {
+export function SettingsDialog({ initialSection = "General", theme, onTheme, night, onNight,
+  reopenLast, onReopenLast, hideNavigation, onHideNavigation, wheelPaging, onWheelPaging, scanLanguages, onScanLanguages, onOpenChangelog, onClose }: Props) {
   const desktop = window.folioDesktop;
   const ai = desktop?.ai;
   const [error, setError] = useState<string | null>(null);
@@ -210,7 +215,13 @@ export function SettingsDialog({ initialSection = "General", theme, onTheme, nig
         </Section>
 
         <Section title="Reading">
-          <Row label="Scroll one page at a time" hint="Turn a page with each mouse wheel click or trackpad swipe.">
+          <Row label="Reopen last PDF" hint="Turn off to start in the Library.">
+            <Switch label="Reopen last PDF" checked={reopenLast} onChange={onReopenLast} />
+          </Row>
+          <Row label="Hide bottom toolbar" hint="Point at the toolbar or tab to it to show it again.">
+            <Switch label="Hide bottom toolbar" checked={hideNavigation} onChange={onHideNavigation} />
+          </Row>
+          <Row label="Scroll one page at a time" hint="Scroll to the edge of a page before turning to the next one.">
             <Switch label="Scroll one page at a time" checked={wheelPaging} onChange={onWheelPaging} />
           </Row>
           <Row label="Scan languages" hint="Download languages once to recognize scans offline.">

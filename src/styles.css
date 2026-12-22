@@ -361,6 +361,10 @@ kbd {
   white-space: nowrap;
   color: var(--text-3);
 }
+/* A fourth tab leaves no room for equal widths once Notes shows a count. */
+.sidebar-tabs.with-files button {
+  flex: 1 1 auto;
+}
 .sidebar-tabs button:hover {
   color: var(--text-2);
 }
@@ -544,6 +548,51 @@ kbd {
 }
 .outline-row:hover .outline-title {
   color: var(--text);
+}
+.attachments {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px;
+}
+.attachments li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 4px 6px 8px;
+  border-radius: 7px;
+  color: var(--text-3);
+}
+.attachments li:hover {
+  background: var(--hover);
+}
+.attachments .attachments-more {
+  padding: 10px 8px;
+  font-size: 11.5px;
+}
+.attachments li.attachments-more:hover {
+  background: none;
+}
+.attachments li > svg {
+  flex: none;
+  margin-top: 6px;
+}
+.attachment-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 0;
+  font-size: 12.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.attachment-name {
+  color: var(--text);
+}
+.attachment-description {
+  color: var(--text-3);
+  font-size: 11.5px;
 }
 .empty-outline {
   display: flex;
@@ -823,6 +872,10 @@ kbd {
   font: inherit;
   font-size: 13px;
 }
+.draw-hint { padding: 0 5px; font-size: 12px; color: var(--text-2); }
+.fill-warning { flex-basis: 100%; min-width: 0; contain: inline-size; padding: 2px 6px 4px; text-align: center; }
+.erasing-ink .annotationEditorLayer.inkEditing,
+.erasing-ink .annotationEditorLayer.inkEditing * { cursor: crosshair; }
 .shape-preview {
   position: absolute;
   inset: 0;
@@ -831,7 +884,7 @@ kbd {
   pointer-events: none;
   z-index: 5;
 }
-.color-options { display: flex; align-items: center; gap: 6px; }
+.color-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .color-options > button[role="radio"] {
   width: 22px;
   height: 22px;
@@ -964,13 +1017,15 @@ kbd {
   opacity: 0;
   pointer-events: none;
 }
-.app[data-focus] .pill {
+.app:is([data-focus], [data-hide-navigation]) .pill {
   opacity: 0;
   transition: opacity 0.3s;
 }
-.app[data-focus] .pill:hover,
-.app[data-focus] .pill:focus-within {
+.app:is([data-focus], [data-hide-navigation]) .pill:is(:hover, :focus-within, :has([aria-expanded="true"])) {
   opacity: 1;
+}
+@media (hover: none) {
+  .app[data-hide-navigation]:not([data-focus]) .pill { opacity: 1; }
 }
 /* Always on screen in focus mode, but quiet until pointed at. */
 .exit-focus {
@@ -1423,8 +1478,8 @@ kbd {
 .signature-photo { overflow: hidden; border: 1px solid var(--line-strong); border-radius: 10px; background: white; }
 .signature-crop canvas { display: block; max-width: 100%; max-height: 240px; margin: auto; touch-action: none; cursor: crosshair; }
 .annotationEditorLayer.inkEditing { touch-action: none; }
-/* Placed signatures stay clickable in Select mode (outside Edit mode) so readers can move, resize, or remove them. */
-.app:not([data-content-edit]) .annotationEditorLayer.disabled.nonEditing .stampEditor {
+/* Keep placed signatures and text boxes draggable in Select, leaving the rest of the page free for reading. */
+.app:not([data-content-edit]) .annotationEditorLayer.disabled.nonEditing :is(.stampEditor, .freeTextEditor.draggable) {
   pointer-events: auto;
   cursor: grab;
 }
@@ -1575,6 +1630,11 @@ body:has(.signature-field-picker) .signature-suggestion { display: none; }
 .password-form .form-error {
   color: var(--accent-text);
   margin: 10px 0 0;
+}
+.password-form .save-program-name {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-weight: 600;
 }
 .form-actions {
   display: flex;

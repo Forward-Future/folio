@@ -27,7 +27,7 @@ issues, follow [SECURITY.md](SECURITY.md) instead.
 
 ## Making changes
 
-1. Install [Node.js](https://nodejs.org/) 22 or newer, then run `npm install`.
+1. Install [Node.js](https://nodejs.org/) 22.22.2+ on 22.x, 24.15+ on 24.x, or 26+, then run `npm install`.
 2. Run `npm run app` to build and launch the desktop app, or `npm run dev` for the browser version with hot reload.
    To develop the desktop shell against the dev server, start `npm run dev` and then run
    `FOLIO_DEV_URL=http://localhost:5173 npx electron .` (development builds only).

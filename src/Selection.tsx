@@ -15,7 +15,7 @@ export interface SelectionInfo {
   bottom: number;
 }
 
-const POPOVER_H = 86;
+const POPOVER_H = 106;
 
 /** Clip the selection to each rendered text layer so Ask AI can cite the correct page. */
 export function selectedPages(range: Range, container: HTMLElement) {
@@ -109,7 +109,7 @@ interface PopoverProps {
 export function SelectionPopover({ info, stageWidth, colors, current, onHighlight, onAsk, onPin, onDismiss }: PopoverProps) {
   const [copy, setCopy] = useState<"idle" | "done" | "failed">("idle");
   const [note, setNote] = useState("");
-  const width = 30 * colors.length + 210;
+  const width = 30 * Math.min(5, colors.length) + 210;
   return (
     <div
       className="selection-popover"
@@ -120,16 +120,18 @@ export function SelectionPopover({ info, stageWidth, colors, current, onHighligh
       onMouseDown={(e) => { if (!(e.target as HTMLElement).closest("input")) e.preventDefault(); }}
     >
       <div className="pop-row" role="toolbar" aria-label="Highlight">
-        {colors.map((c) => (
-          <button
-            key={c.hex}
-            className={`swatch-btn ${c.hex === current ? "on" : ""}`}
-            style={{ "--swatch": c.hex } as React.CSSProperties}
-            title={`Highlight ${c.name.toLowerCase()}${c.hex === current ? " (H)" : ""}`}
-            aria-label={`Highlight ${c.name.toLowerCase()}`}
-            onClick={() => onHighlight(c.hex, note.trim())}
-          />
-        ))}
+        <div className="highlight-swatches">
+          {colors.map((c) => (
+            <button
+              key={c.hex}
+              className={`swatch-btn ${c.hex === current ? "on" : ""}`}
+              style={{ "--swatch": c.hex } as React.CSSProperties}
+              title={`Highlight ${c.name.toLowerCase()}${c.hex === current ? " (H)" : ""}`}
+              aria-label={`Highlight ${c.name.toLowerCase()}`}
+              onClick={() => onHighlight(c.hex, note.trim())}
+            />
+          ))}
+        </div>
         <span className="divider" />
         <button className="pop-btn" onClick={onAsk} title="Ask AI about this passage">
           <Icon name="sparkle" size={15} /> Ask AI
@@ -177,21 +179,23 @@ interface HighlightMenuProps {
 
 /** Shown when clicking an existing highlight. */
 export function HighlightMenu({ rect, stageWidth, colors, current, hasNote, onRecolor, onNote, onAsk, onRemove }: HighlightMenuProps) {
-  const width = 30 * colors.length + 300;
+  const width = 30 * Math.min(5, colors.length) + 300;
   const anchor = { x: (rect.left + rect.right) / 2, top: rect.top, bottom: rect.bottom };
   return (
-    <div className="selection-popover" role="toolbar" aria-label="Highlight" style={place(anchor, width, 44, stageWidth)}>
+    <div className="selection-popover" role="toolbar" aria-label="Highlight" style={place(anchor, width, 68, stageWidth)}>
       <div className="pop-row">
-        {colors.map((c) => (
-          <button
-            key={c.hex}
-            className={`swatch-btn ${c.hex.toLowerCase() === current.toLowerCase() ? "on" : ""}`}
-            style={{ "--swatch": c.hex } as React.CSSProperties}
-            title={`Change to ${c.name.toLowerCase()}`}
-            aria-label={`Change to ${c.name.toLowerCase()}`}
-            onClick={() => onRecolor(c.hex)}
-          />
-        ))}
+        <div className="highlight-swatches">
+          {colors.map((c) => (
+            <button
+              key={c.hex}
+              className={`swatch-btn ${c.hex.toLowerCase() === current.toLowerCase() ? "on" : ""}`}
+              style={{ "--swatch": c.hex } as React.CSSProperties}
+              title={`Change to ${c.name.toLowerCase()}`}
+              aria-label={`Change to ${c.name.toLowerCase()}`}
+              onClick={() => onRecolor(c.hex)}
+            />
+          ))}
+        </div>
         <span className="divider" />
         <button className="pop-btn" onClick={onNote} title={hasNote ? "Edit note" : "Add a note"}>
           <Icon name="note" size={15} /> {hasNote ? "Edit note" : "Note"}

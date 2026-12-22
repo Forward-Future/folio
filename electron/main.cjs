@@ -5,19 +5,20 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
-const { autoUpdater } = require("electron-updater");
 const ai = require("./ai.cjs");
 const { captureWebpage } = require("./webpage.cjs");
 const { guardSession, resolveDestination } = require("./network.cjs");
 const { safePdfName } = require("./filenames.cjs");
 const { csp } = require("./csp.cjs");
 const { WORD_FILE, openWord } = require("./convert.cjs");
+const { defaultPaper } = require("./paper.cjs");
 const { registerPrinting } = require("./printing.cjs");
 const { MAX_DOCUMENT_BYTES, checkDiskPath, resolvePath, readRegular } = require("./document-files.cjs");
 
 if (!app.isPackaged && process.env.FOLIO_TEST_USER_DATA) app.setPath("userData", process.env.FOLIO_TEST_USER_DATA);
 // Automated tests drive a window that never appears, so a local run doesn't take over the screen or focus.
 const TEST_HIDDEN = !app.isPackaged && process.env.FOLIO_TEST_HIDDEN === "1";
+const TEST_REGION = !app.isPackaged && process.env.FOLIO_TEST_USER_DATA ? (process.env.FOLIO_TEST_REGION || "US") : null;
 // macOS gives every ordinary app a Dock icon, whatever its windows do. An accessory app has none and can't come
 // forward by itself. The test scripts start a copy of Electron that is one from its first moment
 // (scripts/electron-path.mjs); this covers a hidden launch of the ordinary Electron, set right away because the Dock
@@ -129,6 +130,7 @@ function logConvert(msg) {
 // on launch and every few hours, download new versions in the background, and install them on quit
 // or when the user clicks "Restart" in the update banner. Progress is shown on the home screen and
 // logged to update.log in the app's user-data folder.
+let autoUpdater = null;
 let updateReady = null;
 let updateStatus = { state: "idle" };
 let updatesEnabled = false;
@@ -148,7 +150,7 @@ function saveUpdatePreference(enabled) {
   fs.writeFileSync(filename + ".tmp", JSON.stringify({ enabled }));
   fs.renameSync(filename + ".tmp", filename);
   automaticUpdates = enabled;
-  autoUpdater.autoInstallOnAppQuit = enabled;
+  if (autoUpdater) autoUpdater.autoInstallOnAppQuit = enabled;
   if (!enabled && activeUpdate && !activeUpdate.manual) activeUpdate.token?.cancel();
   if (enabled) void checkForUpdates();
   return enabled;
@@ -172,6 +174,7 @@ async function checkForUpdates(manual = false) {
   const operation = { manual, token: null };
   activeUpdate = operation;
   try {
+    if (!autoUpdater) loadUpdater();
     const result = await autoUpdater.checkForUpdates();
     if (result?.isUpdateAvailable && NOTIFY_ONLY) {
       setUpdateStatus({ state: "available", version: result.updateInfo.version });
@@ -225,6 +228,13 @@ function setupAutoUpdate() {
     return;
   }
   updatesEnabled = true;
+  // Avoid reading the updater and its dependencies from the AppImage before the first paint.
+  win.once("ready-to-show", () => void checkForUpdates());
+  setInterval(() => void checkForUpdates(), UPDATE_INTERVAL_MS);
+}
+
+function loadUpdater() {
+  autoUpdater = require("electron-updater").autoUpdater;
   if (!app.isPackaged) autoUpdater.forceDevUpdateConfig = true; // reads dev-app-update.yml
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = automaticUpdates;
@@ -243,8 +253,6 @@ function setupAutoUpdate() {
     setUpdateStatus({ state: "error", message: String(err?.message || err).split("\n")[0] });
   });
   logUpdate(`Folio ${app.getVersion()} (${process.arch}) starting update checks`);
-  checkForUpdates();
-  setInterval(() => void checkForUpdates(), UPDATE_INTERVAL_MS);
 }
 
 function createWindow() {
@@ -277,6 +285,8 @@ function createWindow() {
     ...(IS_MAC ? { trafficLightPosition: { x: 18, y: 18 } } : { titleBarOverlay: TITLEBAR[theme] }),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
+      // The renderer only needs the paper size. Keep the OS region in the main process.
+      additionalArguments: [`--folio-paper=${defaultPaper(TEST_REGION ?? app.getLocaleCountryCode())}`],
       contextIsolation: true,
       sandbox: true,
       plugins: true, // Chromium's PDF viewer, used for printing

@@ -2,6 +2,7 @@ import { AnnotationEditorType } from "pdfjs-dist";
 import type { PDFDocumentProxy } from "./pdf";
 import type { EventBus, PDFViewer } from "./viewer";
 import { printedSignatureTargets } from "./printedSignatureLines";
+import { removeSignaturePaper } from "./signatureInk";
 
 export interface SignatureImage { url: string; width: number; height: number }
 export interface SavedSignature extends SignatureImage { key: string; name: string }
@@ -234,22 +235,11 @@ export function cleanSignature(source: HTMLCanvasElement, crop: number[], thresh
   const context = canvas.getContext("2d", { willReadFrequently: true })!;
   context.drawImage(source, ...crop as [number, number, number, number], 0, 0, canvas.width, canvas.height);
   const image = context.getImageData(0, 0, canvas.width, canvas.height);
-  let left = canvas.width, right = -1, top = canvas.height, bottom = -1;
-  for (let offset = 0; offset < image.data.length; offset += 4) {
-    const brightness = Math.min(image.data[offset], image.data[offset + 1], image.data[offset + 2]);
-    const opacity = image.data[offset + 3] / 255 * Math.min(255, Math.max(0, (threshold - brightness) * 4));
-    image.data[offset] = image.data[offset + 1] = image.data[offset + 2] = 25;
-    image.data[offset + 3] = opacity;
-    if (opacity > 40) {
-      const pixelX = offset / 4 % canvas.width, pixelY = Math.floor(offset / 4 / canvas.width);
-      left = Math.min(left, pixelX); right = Math.max(right, pixelX); top = Math.min(top, pixelY); bottom = Math.max(bottom, pixelY);
-    }
-  }
-  if (right - left < 8 || bottom - top < 3) throw new Error("No signature found. Crop closer or increase ink sensitivity.");
+  const { left, top, width, height } = removeSignaturePaper(image, threshold);
   context.putImageData(image, 0, 0);
   const trimmed = document.createElement("canvas");
-  trimmed.width = right - left + 9; trimmed.height = bottom - top + 9;
-  trimmed.getContext("2d")!.drawImage(canvas, left, top, right - left + 1, bottom - top + 1, 4, 4, right - left + 1, bottom - top + 1);
+  trimmed.width = width + 8; trimmed.height = height + 8;
+  trimmed.getContext("2d")!.drawImage(canvas, left, top, width, height, 4, 4, width, height);
   return { url: trimmed.toDataURL("image/png"), width: trimmed.width, height: trimmed.height };
 }
 

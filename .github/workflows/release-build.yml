@@ -4,7 +4,7 @@
 #
 # Signing is automatic once its secrets exist (see SIGNING.md):
 #   macOS:   MAC_CERTIFICATE_P12_BASE64, MAC_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
-#   Windows: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT,
+#   Windows: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_SUBSCRIPTION_ID, AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT,
 #            AZURE_SIGNING_PROFILE, AZURE_SIGNING_PUBLISHER
 #   Linux:   APT_SIGNING_KEY (signs the apt repository published with each release)
 # Without them, macOS builds are ad-hoc signed and Windows builds are unsigned.
@@ -37,6 +37,11 @@ jobs:
   windows:
     needs: verify
     environment: release-windows
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
     runs-on: windows-latest
     steps:
       - &checkout
@@ -52,26 +57,23 @@ jobs:
         run: npm ci
       - &build
         run: npm run build
-      - name: Package Windows
-        shell: bash
+      - name: Sign in to Microsoft Artifact Signing
+        if: env.AZURE_CLIENT_ID != ''
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Package Windows and verify downloads and updates
         env:
+          WINDOWS_SIGNING_REQUIRED: ${{ vars.WINDOWS_SIGNING_REQUIRED }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
           AZURE_SIGNING_PUBLISHER: ${{ secrets.AZURE_SIGNING_PUBLISHER }}
-        run: |
-          extra=()
-          if [ -n "$AZURE_CLIENT_SECRET" ]; then
-            echo "Signing with Azure Trusted Signing"
-            extra+=(-c.win.azureSignOptions.endpoint="$AZURE_SIGNING_ENDPOINT"
-              -c.win.azureSignOptions.codeSigningAccountName="$AZURE_SIGNING_ACCOUNT"
-              -c.win.azureSignOptions.certificateProfileName="$AZURE_SIGNING_PROFILE"
-              -c.win.azureSignOptions.publisherName="$AZURE_SIGNING_PUBLISHER")
-          fi
-          npx electron-builder --win nsis portable "${extra[@]}" --publish never
+        run: node scripts/package-windows.mjs
       - name: Old Folio cannot reopen during a Windows update
         shell: pwsh
         run: |

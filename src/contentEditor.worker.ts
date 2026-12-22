@@ -3,13 +3,15 @@ import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
 import wasmUrl from "@embedpdf/pdfium/pdfium.wasm?url";
 import { checkPdfSize } from "./pdfInput";
 import { replacePageImage, insertPageImage } from "./pdfImageEdit";
-import { isArabicText, unsupportedDirection, RIGHT_TO_LEFT_MESSAGE } from "./textDirection";
+import { isArabicText, isUnreadableText, unsupportedDirection, RIGHT_TO_LEFT_MESSAGE } from "./textDirection";
+import { isCentered, lineMiddle } from "./linePlacement";
 
 export interface EditTarget {
   index: number;
   end: number;
   ordinal?: number;
   fitted?: { width: number; baseline: number };
+  centered?: boolean;
   kind: "text" | "image";
   label: string;
   /** Unrotated PDF coordinates, shared with pdf.js's page viewport. */
@@ -76,6 +78,8 @@ function markString(m: WrappedPdfiumModule, mark: number, key: string, scratch: 
     ? m.pdfium.UTF16ToString(out) as string : "");
 }
 
+const CENTERED_MARK = "FolioCenteredLine";
+
 function lineForm(m: WrappedPdfiumModule, obj: number, index: number, box: number[], ptr: number): EditTarget | undefined {
   for (let i = 0; i < m.FPDFPageObj_CountMarks(obj); i++) {
     const mark = m.FPDFPageObj_GetMark(obj, i);
@@ -90,7 +94,8 @@ function lineForm(m: WrappedPdfiumModule, obj: number, index: number, box: numbe
     const matrix = Array.from(m.pdfium.HEAPF32.subarray(ptr/4, ptr/4+6)) as number[];
     const [a,dy,c,d,x,y] = matrix;
     const origin = [x+c*baseline, y+d*baseline];
-    return { index, end: index, kind: "text", box, label, fitted: { width, baseline },
+    const centered = !!markString(m, mark, CENTERED_MARK, ptr);
+    return { index, end: index, kind: "text", box, label, centered, fitted: { width, baseline },
       style: { matrix: [a,dy,c,d,...origin], origin, anchor: [origin[0]+a*width,origin[1]+dy*width], axis: [a,dy],
         size: size*Math.hypot(c,d), flags: 0, bold: !!bold, color: `rgb(${r} ${g} ${b})` } };
   }
@@ -106,7 +111,8 @@ function objectText(m: WrappedPdfiumModule, page: number) {
     for (let i = 0; i < count; i++) {
       if (m.FPDFText_IsGenerated(textPage, i)) continue;
       const object = m.FPDFText_GetTextObject(textPage, i);
-      const code = m.FPDFText_GetUnicode(textPage, i);
+      // PDFium reports a hyphen that splits a word across lines as a control code.
+      const code = m.FPDFText_IsHyphen(textPage, i) === 1 ? "-".charCodeAt(0) : m.FPDFText_GetUnicode(textPage, i);
       if (!object || code <= 0 || code > 0x10ffff) continue;
       const entry = chars.get(object);
       if (entry) entry.label += String.fromCodePoint(code);
@@ -114,6 +120,23 @@ function objectText(m: WrappedPdfiumModule, page: number) {
     }
     return chars;
   } finally { m.FPDFText_ClosePage(textPage); }
+}
+
+const TALLEST_PLAUSIBLE_LINE = 1.5, GLYPH_HEIGHT_PER_SIZE = 0.72;
+
+// A Type 3 font sets its own glyph scale, so its nominal size can be far smaller than the text on the page.
+function fitSizeToGlyphs(m: WrappedPdfiumModule, page: number, { index, end, style }: EditTarget) {
+  if (style!.size <= 0) return;
+  const height = buffer(m, 32, quad => {
+    let tallest = 0;
+    for (let i = index; i <= end; i++) {
+      if (!m.FPDFPageObj_GetRotatedBounds(m.FPDFPage_GetObject(page, i), quad)) continue;
+      const [x1,y1,,,,,x4,y4] = m.pdfium.HEAPF32.subarray(quad/4, quad/4+8);
+      tallest = Math.max(tallest, Math.hypot(x4-x1, y4-y1));
+    }
+    return tallest;
+  });
+  if (height > style!.size * TALLEST_PLAUSIBLE_LINE) style!.size = height / GLYPH_HEIGHT_PER_SIZE;
 }
 
 function pageView(m: WrappedPdfiumModule, page: number) {
@@ -190,6 +213,8 @@ function pageView(m: WrappedPdfiumModule, page: number) {
     }
   });
 
+  for (const target of targets) if (target.style && isUnreadableText(target.label)) fitSizeToGlyphs(m, page, target);
+
   for (const [target, parts] of pieces) {
     if (!isArabicText(target.label)) continue;
     // PDFium enumerates characters in reading order, but page objects are often painted left to right.
@@ -207,7 +232,8 @@ function pageView(m: WrappedPdfiumModule, page: number) {
     const width = Math.max(...[[l,lo],[l,hi],[r,lo],[r,hi]].map(([px,py]) => ((px-x)*d-(py-y)*c)/det));
     style.anchor = [x+a*width,y+b*width];
   }
-  return { targets: targets.filter(t => t.label.trim() && t.box[2] > t.box[0] && t.box[3] > t.box[1]), imageCount };
+  // Some visible glyphs map solely to control codes that trim() would discard.
+  return { targets: targets.filter(t => (t.label.trim() || isUnreadableText(t.label)) && t.box[2] > t.box[0] && t.box[3] > t.box[1]), imageCount };
 }
 
 function save(m: WrappedPdfiumModule, doc: number) {
@@ -226,7 +252,7 @@ function save(m: WrappedPdfiumModule, doc: number) {
 
 // Keep the shaped glyphs together as a vector form, in the original object's stacking position.
 // The standard ActualText entry preserves the logical string, including marks and ligatures.
-async function replaceArabic(m: WrappedPdfiumModule, doc: number, page: number, target: EditTarget, text: string) {
+async function redrawLine(m: WrappedPdfiumModule, doc: number, page: number, target: EditTarget, text: string) {
   if (text.length > 32767 || /[\u0000-\u001f]/u.test(text)) throw new Error("Enter a single line of text.");
   if (unsupportedDirection(target.label) || unsupportedDirection(text)) throw new Error(RIGHT_TO_LEFT_MESSAGE);
   const style = target.style!, [a,b,c,d,x,y] = style.matrix!;
@@ -253,8 +279,9 @@ async function replaceArabic(m: WrappedPdfiumModule, doc: number, page: number, 
         let inserted = false;
         try {
           const anchor = style.anchor;
-          const left = anchor ? anchor[0]-a*line.width : x;
-          const base = anchor ? anchor[1]-b*line.width : y;
+          const middle = isCentered(target) ? lineMiddle(target) : undefined;
+          const left = middle ? middle[0]-a*line.width/2 : anchor ? anchor[0]-a*line.width : x;
+          const base = middle ? middle[1]-b*line.width/2 : anchor ? anchor[1]-b*line.width : y;
           buffer(m, 24, ptr => {
             m.pdfium.HEAPF32.set([a,b,c,d,left-c*line.baseline,base-d*line.baseline], ptr/4);
             if (!m.FPDFPageObj_SetMatrix(form, ptr)) throw new Error("Couldn't place the edited text.");
@@ -266,6 +293,7 @@ async function replaceArabic(m: WrappedPdfiumModule, doc: number, page: number, 
           view.setUint16(0, 0xfeff);
           for (let i = 0; i < text.length; i++) view.setUint16(2+i*2, text.charCodeAt(i));
           const tagged = mark && m.FPDFPageObjMark_SetStringParam(doc, form, mark, "FolioArabicLine", metadata)
+            && (!middle || m.FPDFPageObjMark_SetStringParam(doc, form, mark, CENTERED_MARK, "1"))
             && buffer(m, logical.length, ptr => {
               m.pdfium.HEAPU8.set(logical,ptr);
               return m.FPDFPageObjMark_SetBlobParam(doc,form,mark,"ActualText",ptr,logical.length);
@@ -331,7 +359,7 @@ self.onmessage = async ({ data }: MessageEvent<EditorRequest>) => {
       const target = targets.find(t => t.index === change.index && t.kind === change.kind);
       if (!target) throw new Error("Select the item again.");
       if (change.kind === "image") return replacePageImage(snapshot, page, target.ordinal!, imageCount, change.file);
-      if (target.fitted || isArabicText(target.label) || isArabicText(change.text)) await replaceArabic(m, doc, handle, target, change.text);
+      if (target.fitted || isUnreadableText(target.label) || isArabicText(target.label) || isArabicText(change.text)) await redrawLine(m, doc, handle, target, change.text);
       else replaceText(m, handle, target, change.text);
       if (!m.FPDFPage_GenerateContent(handle)) throw new Error("Couldn't write this page.");
       return save(m, doc);

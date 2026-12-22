@@ -22,6 +22,7 @@ import { SearchResults } from "./SearchResults";
 import { Icon, type IconName } from "./icons";
 import { Welcome } from "./Welcome";
 import { Sidebar, type SidebarTab } from "./Sidebar";
+import { AttachmentError, readAttachment, runsWhenOpened, type Attachment } from "./attachments";
 import { MarkupController, type Mark, type MarkupState } from "./markup";
 import { HighlightMenu, NoteBox, selectedPages, SelectionPopover, useTextSelection, type SelectionInfo } from "./Selection";
 import { NotesPanel } from "./NotesPanel";
@@ -36,7 +37,7 @@ import { IS_MAC, keys } from "./platform";
 import { AiPanel, forgetClearedChats, type AiContext } from "./AiPanel";
 import { ZoomMenu } from "./ZoomMenu";
 import { SearchBar, type FindResult } from "./SearchBar";
-import { AboutDialog, InfoDialog, OpenUrlDialog, PasswordDialog, ShortcutsDialog, parseWebUrl } from "./Dialogs";
+import { AboutDialog, InfoDialog, OpenUrlDialog, PasswordDialog, SaveProgramDialog, ShortcutsDialog, parseWebUrl } from "./Dialogs";
 import { SignatureDialog } from "./SignatureDialog";
 import { SignatureFields } from "./SignatureFields";
 import { SignatureSuggestion } from "./SignatureSuggestion";
@@ -53,9 +54,10 @@ import { keepDrawingPointer } from "./drawing";
 import { useOcrSearchRefresh } from "./hooks/ocr";
 import { OcrSession, copyWithText, savedMessage } from "./lib/ocr";
 import { restoreForOpen } from "./lib/ocr/session/restore";
-import { finishTextOnClickAway } from "./textEditing";
-import { drawShapes, type Shape } from "./shapes";
-import { enableWheelPaging } from "./wheelPaging";
+import { enableTextEditing } from "./textEditing";
+import { drawShapes, type Fill, type Shape } from "./shapes";
+import { enableWheelPaging, scrollOrTurn } from "./wheelPaging";
+import { enableHandPan } from "./handPan";
 import { LinkHistory, type HistoryState } from "./linkHistory";
 
 type Tool = "select" | "highlight" | "ink" | "freetext";
@@ -80,6 +82,11 @@ const HIGHLIGHTS = [
   { name: "Blue", hex: "#6CB8FF" },
   { name: "Pink", hex: "#FF8FC7" },
   { name: "Red", hex: "#FF5A4E" },
+  { name: "Lemon", hex: "#FFF1AD" },
+  { name: "Mint", hex: "#B9F2D6" },
+  { name: "Sky", hex: "#BBDFFF" },
+  { name: "Rose", hex: "#FFCEE7" },
+  { name: "Peach", hex: "#FFBCB6" },
 ];
 
 const INKS = [
@@ -208,6 +215,8 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const [pageInput, setPageInput] = useState("1");
   const [numPages, setNumPages] = useState(0);
   const [scale, setScale] = useState(1);
+  const [reopenLast, setReopenLast] = useState(() => readSetting("folio:reopen-last") !== "0");
+  const [hideNavigation, setHideNavigation] = useState(() => readSetting("folio:hide-navigation") === "1");
   const [wheelPaging, setWheelPaging] = useState(() => readSetting("folio:wheel-paging") === "1");
   const wheelPagingRef = useRef(wheelPaging);
   wheelPagingRef.current = wheelPaging;
@@ -221,7 +230,9 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   spreadRef.current = spread;
   const [night, setNight] = useState(() => readSetting("folio:night") === "1");
   const [tool, setTool] = useState<Tool>("select");
-  const [drawTool, setDrawTool] = useState<"Pen" | Shape>("Pen");
+  const [drawTool, setDrawTool] = useState<"Pen" | "Eraser" | Shape>("Pen");
+  const [shapeFill, setShapeFill] = useState<Fill>("none");
+  const canFill = tool === "ink" && (drawTool === "Rectangle" || drawTool === "Oval");
   const [colors, setColors] = useState<Partial<Record<Tool, string>>>({
     highlight: HIGHLIGHTS[0].hex,
     ink: INKS[0].hex,
@@ -305,15 +316,22 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   const [aiOpen, setAiOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [aiContext, setAiContext] = useState<AiContext | null>(null);
+  /** An attached program or script that is saved only once the reader has seen its full name and agreed. */
+  const [programToSave, setProgramToSave] = useState<{ file: Attachment; pdf: PDFDocumentProxy } | null>(null);
+  const programAsked = programToSave?.pdf === doc?.pdf ? programToSave : null;
+  const attachmentSave = useRef<AbortController | null>(null);
+  const [savingAttachment, setSavingAttachment] = useState(false);
+  // Reading an attachment out of a large PDF can take a while; there is no one to give it to once the document is gone.
+  useEffect(() => () => attachmentSave.current?.abort(), [doc?.pdf]);
   const [ocr, setOcr] = useState<OcrSession | null>(null);
   const [ocrVersion, setOcrVersion] = useState(0);
   const [ocrPhase, setOcrPhase] = useState<"running" | "done">("done");
 
   useLayoutEffect(() => {
-    if (active && window.folioDesktop && !focus && !dialog && !signing && !pending && !imageView) {
+    if (active && window.folioDesktop && !focus && !dialog && !signing && !pending && !imageView && !programAsked) {
       return trackTitlebar(headerRef.current!);
     }
-  }, [active, doc, focus, dialog, signing, pending, imageView]);
+  }, [active, doc, focus, dialog, signing, pending, imageView, programAsked]);
 
   useEffect(() => { setSigning(current => current?.field ? current : null); }, [page]);
   useEffect(() => {
@@ -372,7 +390,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     });
     trackPageImages(eventBus);
     const stopDrawingPointer = keepDrawingPointer(container);
-    const stopTextClickAway = finishTextOnClickAway(container, viewer, eventBus);
+    const stopTextEditing = enableTextEditing(container, viewer, eventBus);
     const stopSignatureEditing = enableSignatureEditing(container, viewer, eventBus, {
       isBusy: () => placingSignature.current,
       isContentEditing: () => contentEditingRef.current,
@@ -452,7 +470,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       });
     };
     container.addEventListener("wheel", onWheel, { passive: false });
-    return () => { stopSignatureEditing(); stopTextClickAway(); stopDrawingPointer(); container.removeEventListener("wheel", onWheel); };
+    return () => { stopSignatureEditing(); stopTextEditing(); stopDrawingPointer(); container.removeEventListener("wheel", onWheel); };
   }, [tabs, tabKey]);
 
   useEffect(() => {
@@ -486,8 +504,14 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
   useEffect(() => {
     const viewer = viewerRef.current!;
     if (viewer.pagesCount) viewer.scrollMode = wheelPaging ? ScrollMode.PAGE : ScrollMode.VERTICAL;
-    if (wheelPaging) return enableWheelPaging(containerRef.current!, viewer);
+    if (wheelPaging || viewer.scrollMode === ScrollMode.PAGE) return enableWheelPaging(containerRef.current!, viewer);
   }, [wheelPaging, doc]);
+
+  useEffect(() => {
+    if (active && doc && !dialog && !signing && !pending && !imageView && !printCopy) {
+      return enableHandPan(containerRef.current!);
+    }
+  }, [active, doc, dialog, signing, pending, imageView, printCopy]);
 
   // ── Opening documents ───────────────────────────────────────────────
   const beginOpen = useCallback(() => {
@@ -835,10 +859,17 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
 
   useEffect(() => {
     if (!doc || tool !== "ink" || drawTool === "Pen") return;
-    return drawShapes(containerRef.current!, viewerRef.current!, drawTool, colors.ink!, (page, data) => {
-      void markupRef.current!.addShape(page, drawTool, data).catch(() => flash("Couldn't add the shape"));
-    });
-  }, [doc, tool, drawTool, colors.ink, scale, rotation, flash]);
+    const container = containerRef.current!, viewer = viewerRef.current!, markup = markupRef.current!;
+    if (drawTool === "Eraser") {
+      return drawShapes(container, viewer, { tool: drawTool, erase: (page, points, radius) => {
+        markup.eraseInk(page, points, radius, () => { if (!persistRef.current) markDirty(); });
+      } });
+    }
+    return drawShapes(container, viewer, { tool: drawTool, color: colors.ink!, fill: shapeFill, add: (page, data) => {
+      void markup.addShape(page, drawTool, data, drawTool !== "Arrow" && shapeFill !== "none")
+        .catch(() => flash("Couldn't add the shape"));
+    } });
+  }, [doc, tool, drawTool, shapeFill, colors.ink, scale, rotation, flash, markDirty]);
 
   const chooseColor = (hex: string) => {
     // The palette sets the color for the next passage. pdf.js leaves the last highlight selected.
@@ -889,7 +920,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       if (toolRef.current !== "select" || e.button !== 0) return;
       const current = document.getSelection();
       if (current && !current.isCollapsed) return;
-      if ((e.target as HTMLElement).closest("a, .annotationCommentButton, .folio-content-layer, .stampEditor")) return;
+      if ((e.target as HTMLElement).closest("a, .annotationCommentButton, .folio-content-layer, .stampEditor, .freeTextEditor")) return;
       const hit = markupRef.current?.markAt(e.clientX, e.clientY);
       if (!hit) return setHighlightMenu(null);
       const stage = container.parentElement!.getBoundingClientRect();
@@ -913,7 +944,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     if (!container) return;
     const onClick = (e: MouseEvent) => {
       setImageMenu(null);
-      if ((e.target as Element).closest(".folio-content-layer, .stampEditor")) return;
+      if ((e.target as Element).closest(".folio-content-layer, .stampEditor, .freeTextEditor")) return;
       if (toolRef.current !== "select" || e.button !== 0) return;
       const current = document.getSelection();
       if (current && !current.isCollapsed) return;
@@ -1064,6 +1095,25 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       saveBlob(pdfBlob(copy.bytes), source.name.replace(/\.pdf$/i, "") + " (selected pages).pdf");
     } catch {
       if (docRef.current === source) flash("Couldn't export the selected pages.");
+    }
+  };
+
+  const saveAttachment = async (file: Attachment, confirmed = false) => {
+    const source = docRef.current;
+    if (!source || attachmentSave.current) return;
+    if (!confirmed && runsWhenOpened(file.name)) { setProgramToSave({ file, pdf: source.pdf }); return; }
+    const save = attachmentSave.current = new AbortController();
+    setSavingAttachment(true);
+    try {
+      const bytes = await readAttachment(source.pdf.getData(), file, save.signal);
+      if (save.signal.aborted || docRef.current !== source) return;
+      // Without a type, Chromium guesses one from the bytes and adds its extension to a name that has none.
+      saveBlob(new Blob([bytes], { type: "application/octet-stream" }), file.name);
+    } catch (error) {
+      if (!save.signal.aborted && docRef.current === source) flash(error instanceof AttachmentError ? error.message : `Couldn't save ${file.name}.`);
+    } finally {
+      attachmentSave.current = null;
+      setSavingAttachment(false);
     }
   };
 
@@ -1224,6 +1274,8 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         document.documentElement.dataset.theme = event.newValue; setTheme(event.newValue);
       }
       if (event.key === "folio:night") setNight(event.newValue === "1");
+      if (event.key === "folio:reopen-last" || event.key === null) setReopenLast(event.newValue !== "0");
+      if (event.key === "folio:hide-navigation" || event.key === null) setHideNavigation(event.newValue === "1");
       if (event.key === "folio:wheel-paging") setWheelPaging(event.newValue === "1");
       if (event.key === "folio:scan-language" || event.key === null) setScanLanguages(scanLanguagesFrom(event.newValue));
     };
@@ -1315,7 +1367,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       if (!docRef.current) return;
       // A dialog owns the keyboard, and closes itself on Escape. The reader's shortcuts are swallowed
       // rather than left to act on the document behind it (or to fall through to the browser's own).
-      if (dialog || pending || imageView) {
+      if (dialog || pending || imageView || programAsked) {
         const key = e.key.toLowerCase();
         if (mod && (["f", "s", "p", "=", "+", "-", "0", "\\"].includes(key) || (!typing && (key === "z" || key === "y")))) e.preventDefault();
         return;
@@ -1349,6 +1401,21 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         setSidebar((s) => !s);
       } else if (typing || mod || e.altKey) {
         return;
+      } else if (!e.shiftKey && !e.defaultPrevented && /^Arrow(Up|Down|Left|Right)$/.test(e.key)) {
+        // The reader starts with focus on the document body, where native scrolling does nothing.
+        // Leave arrow keys to controls, text selections, and PDF annotations while editing.
+        const viewer = viewerRef.current, container = containerRef.current;
+        if (!viewer?.pdfDocument || !container || contentEditing || selection ||
+          Number(viewer.annotationEditorMode) !== AnnotationEditorType.NONE ||
+          (target !== document.body && target !== container && target !== innerRef.current) ||
+          document.querySelector('[aria-modal="true"], [role="menu"]')) return;
+        e.preventDefault();
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+          const top = e.key === "ArrowDown" ? 48 : -48;
+          if (viewer.scrollMode === ScrollMode.PAGE) scrollOrTurn(container, viewer, top);
+          else container.scrollBy({ top });
+        } else if (e.key === "ArrowRight") viewer.nextPage();
+        else viewer.previousPage();
       } else if (selection && tool === "select" && /^h$/i.test(e.key)) {
         e.preventDefault();
         void quickHighlight(highlightColor);
@@ -1487,6 +1554,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
     <div
       className="app"
       data-focus={focus || undefined}
+      data-hide-navigation={hideNavigation || undefined}
       data-sidebar={(sidebar && !!doc && !focus) || undefined}
       data-night={night || undefined}
       data-content-edit={contentEditing || undefined}
@@ -1596,6 +1664,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
             onImport={source => insertedPdfs.current.add(source)}
             onSaveDraft={download}
               onExportPages={exportPages}
+            savingAttachment={savingAttachment} onSaveAttachment={(file) => void saveAttachment(file)}
             onOpenCopy={pageDraft?.copy ? () => {
               tabs.open([{ kind: "bytes", name: copyName, data: pageDraft.copy!, password: doc.password }]);
             } : undefined}
@@ -1647,8 +1716,11 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
             <div className="color-pill" role="toolbar" aria-label="Annotation options">
               {tool === "ink" && (
                 <select className="draw-tool" aria-label="Drawing tool" value={drawTool}
-                  onChange={e => setDrawTool(e.target.value as typeof drawTool)}>
-                  {["Pen", "Rectangle", "Oval", "Arrow"].map(name => <option key={name}>{name}</option>)}
+                  onChange={e => {
+                    markupRef.current?.finishDrawing();
+                    setDrawTool(e.target.value as typeof drawTool);
+                  }}>
+                  {["Pen", "Eraser", "Rectangle", "Oval", "Arrow"].map(name => <option key={name}>{name}</option>)}
                 </select>
               )}
               {tool === "ink" && drawTool === "Pen" && (
@@ -1659,24 +1731,39 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
                   <option value={6}>Thick</option>
                 </select>
               )}
-              <div className="color-options" role="radiogroup" aria-label="Color">
-                {PALETTE[tool]!.map((c) => (
-                  <button
-                    key={c.hex}
-                    className={colors[tool] === c.hex ? "on" : ""}
-                    style={{ "--swatch": c.hex } as React.CSSProperties}
-                    onClick={() => chooseColor(c.hex)}
-                    title={c.name}
-                    role="radio"
-                    aria-checked={colors[tool] === c.hex}
-                  />
-                ))}
-              </div>
+              {canFill && (
+                <select className="draw-tool" aria-label="Fill" value={shapeFill}
+                  onChange={e => setShapeFill(e.target.value as Fill)}>
+                  <option value="none">No fill</option>
+                  <option value="ink">Ink fill</option>
+                  <option value="white">White fill</option>
+                </select>
+              )}
+              {tool === "ink" && drawTool === "Eraser" ? (
+                <span className="draw-hint">Click or drag over pen strokes</span>
+              ) : !(canFill && shapeFill === "white") && (
+                <div className="color-options" role="radiogroup" aria-label="Color">
+                  {PALETTE[tool]!.map((c) => (
+                    <button
+                      key={c.hex}
+                      className={colors[tool] === c.hex ? "on" : ""}
+                      style={{ "--swatch": c.hex } as React.CSSProperties}
+                      onClick={() => chooseColor(c.hex)}
+                      title={c.name}
+                      role="radio"
+                      aria-checked={colors[tool] === c.hex}
+                    />
+                  ))}
+                </div>
+              )}
               <span className="divider" />
               <button className="pill-btn" onClick={() => busRef.current!.dispatch("editingaction", { source: null, name: "undo" })} title={keys("Undo (Ctrl+Z)")}>
                 <Icon name="undo" size={16} />
               </button>
               <button className="pill-done" onClick={() => chooseTool("select")}>Done</button>
+              {canFill && shapeFill !== "none" && (
+                <span className="draw-hint fill-warning" role="status">Fills only cover content. Anyone can still copy the text.</span>
+              )}
             </div>
           )}
 
@@ -1836,6 +1923,10 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
       {dialog === "info" && doc && <InfoDialog key={doc.pdf.loadingTask.docId} pdf={doc.pdf} name={doc.name} size={doc.size} onClose={() => setDialog(null)} />}
       {printCopy && <PrintDialog pdf={printCopy.pdf} currentPage={printCopy.page} name={printCopy.name}
         onPrint={() => { printPdfBytes(printCopy.bytes); setPrintCopy(null); }} onClose={() => setPrintCopy(null)} />}
+      {programAsked && <SaveProgramDialog name={programAsked.file.name} onCancel={() => setProgramToSave(null)} onSave={() => {
+        setProgramToSave(null);
+        if (docRef.current?.pdf === programAsked.pdf) void saveAttachment(programAsked.file, true);
+      }} />}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
       {dialog === "about" && <AboutDialog onClose={() => setDialog(null)} />}
       {(dialog === "settings" || dialog === "ai-settings") && <SettingsDialog initialSection={dialog === "ai-settings" ? "Ask AI" : "General"}
@@ -1844,6 +1935,14 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
           setScanLanguages(next);
           try { localStorage.setItem("folio:scan-language", next.join("+")); }
           catch { flash("Scan languages changed, but couldn't save the preference."); }
+        }}
+        reopenLast={reopenLast} onReopenLast={next => {
+          if (writeSetting("folio:reopen-last", next ? "1" : "0")) setReopenLast(next);
+          else flash("Couldn't save the startup preference.");
+        }}
+        hideNavigation={hideNavigation} onHideNavigation={next => {
+          setHideNavigation(next);
+          if (!writeSetting("folio:hide-navigation", next ? "1" : "0")) flash("Couldn't save the toolbar preference.");
         }}
         wheelPaging={wheelPaging} onWheelPaging={(next) => {
           setWheelPaging(next);
