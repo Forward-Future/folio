@@ -135,7 +135,8 @@ test("ask isolates system prompt in a no-tools agent, streams deltas, blocks bad
   agy.cleanStaleFolders();
   assert.equal(fs.existsSync(stale), false);
 
-  const doc = { name: "Report.pdf", text: "[Page 1]\nSECRET_PDF_TEXT", truncated: false, recognized: true };
+  const doc = { name: "Report.pdf", totalPages: 1, scope: "summary", coverage: "full",
+    evidence: [{ id: "S1", page: 1, text: "SECRET_PDF_TEXT", recognized: true }] };
   const messages = [{ role: "user", content: "Summarize it." }];
 
   await assert.rejects(agy.ask({ model: "--bad", document: doc, messages }, () => {}, new AbortController().signal), /valid Antigravity model/);

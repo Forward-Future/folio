@@ -299,6 +299,8 @@ export interface StoredAiMessage {
   role: "user" | "assistant";
   content: string;
   context?: { text: string; page: number };
+  evidence?: import("./lib/ai-context/planner").EvidenceRegistry;
+  notice?: string;
 }
 
 export async function getAiHistory(id: string) {

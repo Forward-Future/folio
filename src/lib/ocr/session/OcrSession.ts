@@ -21,6 +21,7 @@ export class OcrSession {
   #key: string | null;
   #epoch: string | null;
   #pageListeners = new Set<(page: number) => void>();
+  #nativeStreams = new WeakMap<object, Awaited<ReturnType<PDFDocumentProxy["getPage"]>>["streamTextContent"]>();
   #destroyed = false;
   #languages: ScanLanguage[];
   #generation = 0;
@@ -38,7 +39,8 @@ export class OcrSession {
       const page = await getPage(n);
       if (!patched.has(page)) {
         patched.add(page);
-        const original = page.streamTextContent.bind(page) as () => ReadableStream;
+        const original = page.streamTextContent.bind(page);
+        this.#nativeStreams.set(page, original);
         page.streamTextContent = ((params?: object) => {
           const items = this.pages.get(n);
           const source = (original as (p?: object) => ReadableStream)(params);
@@ -48,6 +50,10 @@ export class OcrSession {
       }
       return page;
     };
+  }
+
+  nativeTextStream(page: Awaited<ReturnType<PDFDocumentProxy["getPage"]>>) {
+    return this.#nativeStreams.get(page)?.() ?? page.streamTextContent();
   }
 
   onPage(listener: (page: number) => void) {

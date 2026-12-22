@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { saveAiPreference } from "./ai";
+import { saveAiPreference, saveModelContext } from "./ai";
 import { readSetting } from "./preferences";
 
 const ROUTER_ID = /^[a-z\d_~@.-]+\/[a-z\d_:./~@-]+$/i;
@@ -33,7 +33,8 @@ export function ModelPicker({ storageKey, load, validId, idExample }: PickerProp
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [load, editing]);
-  const select = (id: string) => {
+  const select = (id: string, contextLength: number | null = null) => {
+    saveModelContext(storageKey, id, contextLength);
     saveAiPreference(storageKey, id);
     setModel(id); setEditing(false); setQuery("");
   };
@@ -47,7 +48,7 @@ export function ModelPicker({ storageKey, load, validId, idExample }: PickerProp
     <input id="router-model" type="search" placeholder="Search models or enter an ID" maxLength={256} value={query}
       onChange={event => setQuery(event.target.value)} />
     <div className="router-models" aria-label="Available models">
-      {matches.map(m => <button key={m.id} onClick={() => select(m.id)}>
+      {matches.map(m => <button key={m.id} onClick={() => select(m.id, m.contextLength)}>
         <span>{m.name}<small>{m.id}</small></span>
         {m.contextLength && <small title="Context window in tokens">{m.contextLength.toLocaleString()} tokens</small>}
       </button>)}

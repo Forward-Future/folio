@@ -30,6 +30,21 @@ export function saveAiPreference(name: string, value: string) {
   window.dispatchEvent(new Event(AI_PREFERENCES));
 }
 
+export function saveModelContext(storageKey: string, model: string, contextLength: number | null) {
+  const valid = model && contextLength !== null && Number.isSafeInteger(contextLength) && contextLength > 0;
+  saveAiPreference(`${storageKey}:context`, valid ? JSON.stringify({ model, contextLength }) : "");
+}
+
+export function savedModelContext(storageKey: string, model: string): number | null {
+  if (!model) return null;
+  try {
+    const parsed = JSON.parse(readSetting(`${storageKey}:context`) ?? "") as { model?: unknown; contextLength?: unknown };
+    return parsed?.model === model && typeof parsed.contextLength === "number"
+      && Number.isSafeInteger(parsed.contextLength) && parsed.contextLength > 0
+      ? parsed.contextLength : null;
+  } catch { return null; }
+}
+
 export const USAGE_URL = "https://chatgpt.com/settings/usage";
 export const CLAUDE_CODE_URL = "https://claude.com/claude-code";
 export const AGY_URL = "https://antigravity.google/docs/getting-started";
