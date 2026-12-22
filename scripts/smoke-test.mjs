@@ -797,9 +797,26 @@ try {
   // Clicked in the middle of the page's visible part: a fixed spot near the top lands under the toolbar's color
   // picker in a small window, as on CI runners.
   await page.locator('.page[data-page-number="1"] .annotationEditorLayer').click();
-  // Filled in one go: pdf.js moves the caret while it focuses a new box, which can scramble key-by-key typing.
-  await page.locator('.freeTextEditor .internal[contenteditable="true"]').fill("Saved text box");
+  // Fill the first part at once because pdf.js moves the caret while focusing a new box.
   const textBox = page.locator('.freeTextEditor .internal[contenteditable="true"]');
+  // A keyboard layout switch takes window focus for a moment while the text box is still the document's active element.
+  // Until focus is back, the focus changes pdf.js makes send no focusin.
+  const switchLayout = async () => {
+    await textBox.evaluate(input => {
+      const quiet = event => event.stopImmediatePropagation();
+      window.addEventListener("focusin", quiet, true);
+      input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      window.removeEventListener("focusin", quiet, true);
+      document.activeElement.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    });
+    await page.waitForFunction(() => document.activeElement?.matches('.freeTextEditor .internal[contenteditable="true"]'));
+  };
+  await textBox.fill("Saved box");
+  for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowLeft");
+  await switchLayout();
+  await page.keyboard.insertText(" text");
+  assert.equal(await page.locator(".freeTextEditor .internal").innerText(), "Saved text box",
+    "typing continues in the same box after a layout switch");
   await textBox.click();
   assert.equal(await toolbar.getByRole("button", { name: "Text", exact: true }).getAttribute("aria-pressed"), "true",
     "clicking inside the text box keeps Text active");
@@ -814,13 +831,31 @@ try {
   // A deliberately armed Text tool creates another box; abandoning it removes only that empty box.
   await toolbar.getByRole("button", { name: "Text", exact: true }).click();
   await sheet.locator(".annotationEditorLayer").click({ position: { x: 60, y: 210 } });
-  await page.locator('.freeTextEditor .internal[contenteditable="true"]').waitFor();
+  await textBox.waitFor();
+  await switchLayout();
   await sheet.click({ position: { x: 30, y: 150 } });
   await page.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-tool') === 'select');
-  assert.equal(await page.locator(".freeTextEditor").count(), 1, "clicking away removes an empty box");
+  assert.equal(await page.locator(".freeTextEditor").count(), 1, "clicking away removes an empty box, also after a layout switch");
+  // Clicking away before focus is back in the viewer must not leave the empty box waiting to return.
   await toolbar.getByRole("button", { name: "Text", exact: true }).click();
   await sheet.locator(".annotationEditorLayer").click({ position: { x: 60, y: 210 } });
-  await page.locator('.freeTextEditor .internal[contenteditable="true"]').fill("Another text box");
+  await textBox.waitFor();
+  await textBox.evaluate(input => {
+    input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    document.querySelector('.page[data-page-number="1"]')
+      .dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true }));
+  });
+  // pdf.js focuses the viewer after removing the box.
+  await page.waitForFunction(() => document.activeElement?.matches(".viewer-container, .freeTextEditor .internal"));
+  assert.equal(await page.locator(".freeTextEditor").count(), 1, "an empty box abandoned after losing focus stays removed");
+  await page.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-tool') === 'select');
+  await toolbar.getByRole("button", { name: "Text", exact: true }).click();
+  await sheet.locator(".annotationEditorLayer").click({ position: { x: 60, y: 210 } });
+  await textBox.fill("Another text box");
+  await switchLayout();
+  // With two boxes on the page, pdf.js also reorders them.
+  assert.equal(await page.evaluate(() => getSelection().focusOffset), "Another text box".length,
+    "a layout switch keeps the cursor in place");
   const anotherBox = page.locator(".freeTextEditor", { hasText: "Another text box" });
   const originalColor = await anotherBox.locator(".internal").evaluate(element => element.style.color);
   await page.getByRole("toolbar", { name: "Annotation options" }).getByRole("radio").last().click();
