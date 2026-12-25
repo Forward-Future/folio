@@ -3,12 +3,13 @@ import { createPortal } from "react-dom";
 import { isEncrypted, loadPdf, renderThumbnail, type OutlineItem, type PDFDocumentProxy } from "./pdf";
 import { checkPageCount, readPdfBlob } from "./pdfInput";
 import { Icon } from "./icons";
-import { firstAttachments, MAX_ATTACHMENTS, type Attachment } from "./attachments";
+import { scanAttachments, MAX_ATTACHMENTS, type Attachment, type AttachmentReady, type AttachmentScan } from "./attachments";
 import { deletePages, draftChanged, movePage, pageKey, rotatePages, startDraft, stepDraft, withPages, type DraftPage, type PageDraft } from "./organize";
 import { IS_MAC, keys } from "./platform";
 import { anchoredScrollTop, loadPageSizes, rowAt, thumbLayout, THUMB_ROW_EXTRA, type PageSize } from "./thumbnails";
 
 interface Props {
+  attachmentReady?: AttachmentReady;
   pdf: PDFDocumentProxy;
   page: number;
   rotation: number;
@@ -35,13 +36,52 @@ export type SidebarTab = "pages" | "outline" | "notes" | "files";
 
 type PageAction = "delete" | "left" | "right" | "insert";
 
-export function Sidebar({ pdf, page, rotation, onSelectPage, onSelectDest, draft, onDraft, onImport, onSaveDraft, onOpenCopy, onExportPages,
+function AttachmentList({ scan, saving, onSave }: { scan: AttachmentScan; saving: boolean; onSave: (file: Attachment) => void }) {
+  // Two annotations on the same page can offer the same filename but different bytes.
+  const groups = new Map<string, Attachment[]>();
+  for (const file of scan.files) {
+    if (!file.page) continue;
+    const key = `${file.page}:${file.name}`;
+    const group = groups.get(key);
+    if (group) group.push(file);
+    else groups.set(key, [file]);
+  }
+  return <ul className="attachments" aria-label="Attached files">
+    {scan.files.map(file => {
+      const group = groups.get(`${file.page}:${file.name}`);
+      const suffix = group && group.length > 1 ? `, file ${group.indexOf(file) + 1}` : "";
+      const label = `Save ${file.name}` + (file.page ? ` from page ${file.page}${suffix}` : "");
+      const unavailable = !!file.page && !file.locator;
+      return (
+        <li key={file.page ? file.id : `document:${file.id}`}>
+          <Icon name="file" size={16} />
+          <div className="attachment-text">
+            <span className="attachment-name" title={file.name}>{file.name}</span>
+            {file.page && <span className="attachment-description">Page {file.page}{suffix}</span>}
+            {unavailable && <span className="attachment-description">No file reference. Cannot save.</span>}
+            {file.description && <span className="attachment-description">{file.description}</span>}
+          </div>
+          <button className="icon-btn" disabled={saving || unavailable} onClick={() => onSave(file)}
+            aria-label={label} title={label}>
+            <Icon name="download" size={15} />
+          </button>
+        </li>
+      );
+    })}
+    {scan.state === "scanning" && <li className="attachments-more" role="status">Checking pages for files…</li>}
+    {scan.partial && <li className="attachments-more" role="status">Some files could not be listed.</li>}
+    {scan.more && <li className="attachments-more">Only the first {MAX_ATTACHMENTS} files are listed.</li>}
+  </ul>;
+}
+
+export function Sidebar({ pdf, attachmentReady, page, rotation, onSelectPage, onSelectDest, draft, onDraft, onImport, onSaveDraft, onOpenCopy, onExportPages,
   savingAttachment, onSaveAttachment, tab: chosenTab, onTab: setTab, notes, noteCount, bookmarkedPages, onToggleBookmark }: Props) {
   const [outline, setOutline] = useState<OutlineItem[] | null>(null);
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
   const [organizerPick, setOrganizerPick] = useState<string[] | null>(null);
 
-  const [{ files, more: moreFiles }, setFiles] = useState<{ files: Attachment[]; more: boolean }>({ files: [], more: false });
+  const [scan, setScan] = useState<AttachmentScan>({ files: [], more: false, partial: false, state: "pending" });
+  const { files } = scan;
 
   useEffect(() => {
     setOutline(null);
@@ -49,12 +89,10 @@ export function Sidebar({ pdf, page, rotation, onSelectPage, onSelectDest, draft
   }, [pdf]);
 
   useEffect(() => {
-    let current = true;
-    setFiles({ files: [], more: false });
-    // A PDF whose attachment list can't be read is still a PDF to read: it just gets no Files tab.
-    firstAttachments(pdf).then(found => { if (current) setFiles(found); }, () => {});
-    return () => { current = false; };
-  }, [pdf]);
+    const controller = new AbortController();
+    void scanAttachments(pdf, attachmentReady, controller.signal, setScan);
+    return () => controller.abort();
+  }, [pdf, attachmentReady]);
 
   // Most PDFs carry no files, so the tab is there only for the ones that do.
   const tab = chosenTab === "files" && !files.length ? "pages" : chosenTab;
@@ -135,7 +173,7 @@ export function Sidebar({ pdf, page, rotation, onSelectPage, onSelectDest, draft
     {draft ? <PageOrganizer pdf={pdf} page={page} rotation={rotation} onSelect={onSelectPage}
       draft={draft} onDraft={onDraft} onSave={onSaveDraft} onOpenCopy={onOpenCopy} initialPick={organizerPick} importedKeys={importedKeys}
       insertAllowed={insertAllowed} importing={importing} importError={importError} onChooseFile={chooseFile} onInsert={insertFiles} /> : (
-    <aside className={`sidebar tab-${tab}`}>
+    <aside className={`sidebar tab-${tab}`} data-attachment-scan={scan.state}>
       <div className={`sidebar-tabs ${files.length ? "with-files" : ""}`} role="tablist">
         <button role="tab" aria-selected={tab === "pages"} className={tab === "pages" ? "on" : ""} onClick={() => setTab("pages")}>
           Pages
@@ -158,26 +196,14 @@ export function Sidebar({ pdf, page, rotation, onSelectPage, onSelectDest, draft
           <Icon name="bookmark" size={13} /> Bookmarked
         </button>
       )}
+      {tab === "pages" && !files.length && scan.state === "partial" && (
+        <div className="attachment-description" role="status">Some files could not be listed.</div>
+      )}
       <div className="sidebar-scroll">
         {tab === "notes" ? (
           notes
         ) : tab === "files" ? (
-          <ul className="attachments" aria-label="Attached files">
-            {files.map(file => (
-              <li key={file.id}>
-                <Icon name="file" size={16} />
-                <div className="attachment-text">
-                  <span className="attachment-name" title={file.name}>{file.name}</span>
-                  {file.description && <span className="attachment-description">{file.description}</span>}
-                </div>
-                <button className="icon-btn" disabled={savingAttachment} onClick={() => onSaveAttachment(file)}
-                  aria-label={`Save ${file.name}`} title={`Save ${file.name}`}>
-                  <Icon name="download" size={15} />
-                </button>
-              </li>
-            ))}
-            {moreFiles && <li className="attachments-more">Only the first {MAX_ATTACHMENTS} files are listed.</li>}
-          </ul>
+          <AttachmentList scan={scan} saving={savingAttachment} onSave={onSaveAttachment} />
         ) : tab === "pages" ? (
           <Thumbnails pdf={pdf} page={page} rotation={rotation}
             onSelect={onSelectPage} onExportPages={onExportPages} onOrganize={organize} insertAllowed={insertAllowed}

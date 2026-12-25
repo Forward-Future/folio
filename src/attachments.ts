@@ -1,12 +1,18 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { Dict, LIMITS, PdfReader, pdfText, Ref, Refusal, Stream, type Value } from "./attachmentReader";
+import { Dict, LIMITS, Name, PdfReader, pdfText, Ref, Refusal, Stream, type Value } from "./attachmentReader";
 import { MAX_PDF_BYTES } from "./pdfInput";
 
+type ObjectRef = { num: number; gen: number };
+export type PageLocator = { page: number; pageRef: ObjectRef; annotRef: ObjectRef };
+
 export interface Attachment {
-  /** The key pdf.js fetches the file's bytes by. */
+  /** The document name-tree key, or a source-prefixed page row key. */
   id: string;
   name: string;
   description: string;
+  locator?: PageLocator;
+  /** A page row without a stable locator cannot be saved. */
+  page?: number;
 }
 
 // A PDF of a few kilobytes can name hundreds of thousands of files. These keep the list one a reader can use.
@@ -30,6 +36,111 @@ export async function listAttachments(pdf: Pick<PDFDocumentProxy, "getAttachment
 export async function firstAttachments(pdf: Pick<PDFDocumentProxy, "getAttachments">, limit = MAX_ATTACHMENTS) {
   const files = await listAttachments(pdf, limit + 1);
   return { files: files.slice(0, limit), more: files.length > limit };
+}
+
+function validAttachmentRef(ref: ObjectRef | null | undefined): ref is ObjectRef {
+  return !!ref && Number.isSafeInteger(ref.num) && ref.num > 0 && Number.isSafeInteger(ref.gen) && ref.gen >= 0 && ref.gen <= 65535;
+}
+
+export type AttachmentReady = { onePageRendered: Promise<unknown>; pagesPromise: Promise<unknown> };
+export type AttachmentScan = { files: Attachment[]; more: boolean; partial: boolean; state: "pending" | "scanning" | "complete" | "partial" | "truncated" };
+
+type Source = Pick<PDFDocumentProxy, "getData">;
+type AttachmentWork = { loading?: Promise<Uint8Array>; discovery?: AbortController; saving?: Promise<Blob> };
+const active = new WeakMap<Source, AttachmentWork>();
+
+function workFor(pdf: Source) {
+  let work = active.get(pdf);
+  if (!work) active.set(pdf, work = {});
+  return work;
+}
+
+// PDF.js cannot cancel getData(). Hand an outstanding request to Save, but never cache a transferred buffer.
+function sourceBytes(pdf: Source, work: AttachmentWork) {
+  if (!work.loading) {
+    work.loading = pdf.getData();
+    const clear = () => { work.loading = undefined; };
+    work.loading.then(clear, clear);
+  }
+  return work.loading;
+}
+
+/** PDF.js supplies the page order. Asking it for annotations would eagerly parse every entry before we can limit work. */
+export async function scanAttachments(pdf: Pick<PDFDocumentProxy, "getAttachments" | "getPage" | "getData" | "numPages">,
+  ready: AttachmentReady | undefined, signal: AbortSignal, publish: (scan: AttachmentScan) => void, limit = MAX_ATTACHMENTS,
+  discover = discoverPages) {
+  if (signal.aborted) return;
+  let files: Attachment[] = [], more = false, partial = false;
+  const report = (state: AttachmentScan["state"]) => {
+    if (!signal.aborted) publish({ files, more, partial, state });
+  };
+  // A successful pagesPromise does not mean anything has painted. Its rejection can leave the render pending.
+  const rendered = new Promise<boolean>(resolve => {
+    if (!ready?.onePageRendered) return resolve(false);
+    ready.onePageRendered.then(() => resolve(true), () => resolve(false));
+    ready.pagesPromise.catch(() => resolve(false));
+  });
+  const timeout = new AbortController();
+  const stop = AbortSignal.any([signal, timeout.signal]);
+  const deadline = () => setTimeout(() => timeout.abort(), 30_000);
+  let timer = deadline();
+  const scan = async () => {
+    try { ({ files, more } = await firstAttachments(pdf, limit)); }
+    catch { partial = true; }
+    if (stop.aborted) return;
+    clearTimeout(timer); // Waiting for the viewer to paint a hidden tab is not scan work.
+    if (more) return report("truncated");
+    report("pending");
+    const canScan = await rendered;
+    if (stop.aborted) return;
+    if (!canScan) { partial = true; return report("partial"); }
+    report("scanning");
+    timer = deadline();
+    const pages: (ObjectRef | null)[] = [];
+    for (let n = 1; n <= pdf.numPages; n++) {
+      if (stop.aborted) return;
+      try { pages.push((await pdf.getPage(n)).ref); }
+      catch { pages.push(null); partial = true; }
+    }
+    if (stop.aborted) return;
+    const work = workFor(pdf);
+    while (!stop.aborted) {
+      if (work.saving) {
+        clearTimeout(timer);
+        await work.saving.catch(() => {}); // Resume after either a successful or a refused save.
+        if (stop.aborted) return;
+        timer = deadline();
+        continue;
+      }
+      const attempt = work.discovery = new AbortController();
+      try {
+        const found = await discover(sourceBytes(pdf, work), pages, AbortSignal.any([stop, attempt.signal]), limit - files.length);
+        if (stop.aborted) return;
+        files = files.concat(found.files);
+        more = found.more;
+        partial ||= found.partial;
+        return report(more ? "truncated" : partial ? "partial" : "complete");
+      } catch (error) {
+        if (!attempt.signal.aborted) throw error;
+      } finally {
+        if (work.discovery === attempt) work.discovery = undefined;
+      }
+    }
+  };
+  // PDF.js requests may never settle after a tab closes. Race the whole scan so we keep just one abort listener.
+  let finish!: () => void;
+  const stopped = new Promise<void>(resolve => { finish = resolve; });
+  stop.addEventListener("abort", finish, { once: true });
+  try {
+    await Promise.race([scan(), stopped]);
+    if (timeout.signal.aborted) { partial = true; report("partial"); }
+  } catch {
+    partial = true;
+    report("partial");
+  } finally {
+    clearTimeout(timer);
+    stop.removeEventListener("abort", finish);
+  }
 }
 
 // Endings that Windows, macOS or Linux run, install, mount or follow when the saved file is opened, rather than show.
@@ -119,6 +230,124 @@ const REFUSALS = {
   unreadable: "This attachment is stored in a way Folio can't save.",
 };
 
+const DEFAULT_UNPACKER = (() => new DecompressionStream("deflate")) as Unpacker;
+// Count all entries before following references, including repeats and annotations unrelated to files.
+const MAX_PAGE_ANNOTATIONS = 500;
+const MAX_DISCOVERY_ANNOTATIONS = 10_000;
+
+function attachmentReader(source: Uint8Array, unpacker: Unpacker = DEFAULT_UNPACKER, limits = LIMITS) {
+  return new PdfReader(source, async (packed, room) => {
+    try {
+      return new Uint8Array(await new Blob(await unpackWithin(packed, room, unpacker)).arrayBuffer());
+    } catch (error) {
+      throw error instanceof AttachmentError ? new Refusal("limit") : error;
+    }
+  }, limits);
+}
+
+function platformValue(reader: PdfReader, value: Value) {
+  if (!(value instanceof Dict)) return;
+  const key = ["UF", "F", "Unix", "Mac", "DOS"].find(key => value.get(key) !== undefined);
+  return key ? reader.get(value, key) : undefined;
+}
+
+async function specificationName(reader: PdfReader, spec: Value) {
+  const own = await platformValue(reader, spec), file = typeof own === "string" ? pdfText(own).split(/[\\/]/).pop() : "";
+  return saveName(file || "unnamed");
+}
+
+async function ownAnnotations(reader: PdfReader, pageRef: ObjectRef) {
+  if (!validAttachmentRef(pageRef)) throw new Refusal("unreadable");
+  const page = await reader.resolve(new Ref(pageRef.num, pageRef.gen));
+  if (!(page instanceof Dict)) throw new Refusal("unreadable");
+  const type = await reader.get(page, "Type");
+  if (!(type instanceof Name) || type.name !== "Page") throw new Refusal("unreadable");
+  const annots = await reader.get(page, "Annots");
+  if (annots === undefined || annots === null) return [];
+  if (!Array.isArray(annots)) throw new Refusal("unreadable");
+  return annots;
+}
+
+/** Page metadata only. Embedded streams are deliberately left unresolved until Save. */
+export async function pageAttachments(source: Uint8Array, pages: (ObjectRef | null)[], limit: number): Promise<Omit<AttachmentScan, "state">> {
+  const reader = attachmentReader(source), files: Attachment[] = [];
+  let partial = false, examined = 0;
+  try {
+    await reader.open();
+    for (const [index, pageRef] of pages.entries()) {
+      if (!pageRef) { partial = true; continue; }
+      try {
+        const annots = await ownAnnotations(reader, pageRef);
+        examined += annots.length;
+        if (examined > MAX_DISCOVERY_ANNOTATIONS) { partial = true; break; }
+        if (annots.length > MAX_PAGE_ANNOTATIONS) { partial = true; continue; }
+        const seen = new Set<string>();
+        for (const [occurrence, value] of annots.entries()) {
+          const annotRef = value instanceof Ref ? { num: value.num, gen: value.gen } : undefined;
+          const id = annotRef ? `${annotRef.num}R${annotRef.gen || ""}` : `unavailable:${occurrence}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          try {
+            const annotation = await reader.resolve(value);
+            if (!(annotation instanceof Dict)) continue;
+            const subtype = await reader.get(annotation, "Subtype");
+            if (!(subtype instanceof Name) || subtype.name !== "FileAttachment") continue;
+            if (files.length === limit) return { files, more: true, partial };
+            const spec = await reader.get(annotation, "FS"), description = spec instanceof Dict ? await reader.get(spec, "Desc") : undefined;
+            files.push({ id: `page:${index + 1}:${id}`, page: index + 1,
+              locator: annotRef ? { page: index + 1, pageRef, annotRef } : undefined,
+              name: await specificationName(reader, spec),
+              description: plainText(typeof description === "string" ? pdfText(description, "description") : "").slice(0, MAX_DESCRIPTION) });
+          } catch (error) {
+            if (error instanceof Refusal && error.why !== "unreadable") throw error;
+            partial = true;
+          }
+        }
+      } catch (error) {
+        if (error instanceof Refusal && error.why !== "unreadable") throw error;
+        partial = true;
+      }
+    }
+  } catch { partial = true; }
+  return { files, more: false, partial };
+}
+
+async function pageSpecification(reader: PdfReader, locator: PageLocator) {
+  if (!Number.isSafeInteger(locator.page) || locator.page < 1 || !validAttachmentRef(locator.annotRef)) throw new Refusal("unreadable");
+  const annots = await ownAnnotations(reader, locator.pageRef), target = new Ref(locator.annotRef.num, locator.annotRef.gen);
+  if (!annots.some(item => item instanceof Ref && item.num === target.num && item.gen === target.gen)) throw new Refusal("unreadable");
+  const annotation = await reader.resolve(target);
+  const subtype = annotation instanceof Dict ? await reader.get(annotation, "Subtype") : undefined;
+  if (!(annotation instanceof Dict) || !(subtype instanceof Name) || subtype.name !== "FileAttachment") throw new Refusal("unreadable");
+  return reader.get(annotation, "FS");
+}
+
+async function documentSpecification(reader: PdfReader, id: string) {
+  // The same walk as pdf.js, whose list gave us `id`: a node with Kids has no entries of its own, an entry written
+  // twice keeps its first place and its last file. If different keys decode to the same id, pdf.js lists the last match.
+  const root = await reader.get(reader.trailer, "Root"), names = root instanceof Dict ? await reader.get(root, "Names") : undefined;
+  const entries = new Map<Value, Value>();
+  if (names instanceof Dict && names.get("EmbeddedFiles") !== undefined) {
+    const nodes = [names.get("EmbeddedFiles")], seen = new Set<string>();
+    for (const node of nodes) {
+      if (node instanceof Ref && seen.size === seen.add(`${node.num} ${node.gen}`).size) throw new Refusal("unreadable");
+      const dict = await reader.resolve(node);
+      if (!(dict instanceof Dict)) continue;
+      const kids = dict.get("Kids") !== undefined, list = await reader.get(dict, kids ? "Kids" : "Names");
+      if (!Array.isArray(list)) continue;
+      if (kids) nodes.push(...list);
+      else for (let i = 0; i < list.length; i += 2) entries.set(await reader.resolve(list[i]), list[i + 1]);
+    }
+  }
+  let match: Value;
+  for (const [key, value] of entries) {
+    // (pdf.js makes a name of anything, in its own way; all that PDF writers put here is a string.)
+    if (typeof key !== "string") throw new Refusal("unreadable");
+    if (pdfText(key) === id) match = value;
+  }
+  return reader.resolve(match);
+}
+
 /**
  * The attached file exactly as it was embedded, read from the PDF's own bytes. A few hundred bytes can unpack to
  * gigabytes, and pdf.js unpacks a whole file before its size can be checked. A PDF library, for its part, reads every
@@ -127,48 +356,15 @@ const REFUSALS = {
  * small piece at a time until `limit`. A file whose name isn't `name`, the one listed, is refused: pdf.js can repair a
  * damaged PDF and list another file than the one found here. The app does this in a worker (`readAttachment`).
  */
-export async function attachmentBytes(source: Uint8Array, id: string, { name = undefined as string | undefined, limit = MAX_PDF_BYTES, limits = LIMITS,
-  unpacker = (() => new DecompressionStream("deflate")) as Unpacker, spent = (_used: PdfReader["used"]) => {} } = {}) {
-  const reader = new PdfReader(source, async (packed, room) => {
-    try {
-      return new Uint8Array(await new Blob(await unpackWithin(packed, room, unpacker)).arrayBuffer());
-    } catch (error) {
-      throw error instanceof AttachmentError ? new Refusal("limit") : error;
-    }
-  }, limits);
+export async function attachmentBytes(source: Uint8Array, id: string, { name = undefined as string | undefined, locator = undefined as PageLocator | undefined, limit = MAX_PDF_BYTES, limits = LIMITS,
+  unpacker = DEFAULT_UNPACKER, spent = (_used: PdfReader["used"]) => {} } = {}) {
+  const reader = attachmentReader(source, unpacker, limits);
   try {
     await reader.open();
 
-    // The same walk as pdf.js, whose list gave us `id`: a node with Kids has no entries of its own, an entry written
-    // twice keeps its first place and its last file. If different keys decode to the same id, pdf.js lists the last match.
-    const root = await reader.get(reader.trailer, "Root"), names = root instanceof Dict ? await reader.get(root, "Names") : undefined;
-    const entries = new Map<Value, Value>();
-    if (names instanceof Dict && names.get("EmbeddedFiles") !== undefined) {
-      const nodes = [names.get("EmbeddedFiles")], seen = new Set<string>();
-      for (const node of nodes) {
-        if (node instanceof Ref && seen.size === seen.add(`${node.num} ${node.gen}`).size) throw new Refusal("unreadable");
-        const dict = await reader.resolve(node);
-        if (!(dict instanceof Dict)) continue;
-        const kids = dict.get("Kids") !== undefined, list = await reader.get(dict, kids ? "Kids" : "Names");
-        if (!Array.isArray(list)) continue;
-        if (kids) nodes.push(...list);
-        else for (let i = 0; i < list.length; i += 2) entries.set(await reader.resolve(list[i]), list[i + 1]);
-      }
-    }
-    let match: Value;
-    for (const [key, value] of entries) {
-      // (pdf.js makes a name of anything, in its own way; all that PDF writers put here is a string.)
-      if (typeof key !== "string") throw new Refusal("unreadable");
-      if (pdfText(key) === id) match = value;
-    }
-    const spec = await reader.resolve(match);
-    const pick = (dict: Value) => {
-      const platform = dict instanceof Dict ? ["UF", "F", "Unix", "Mac", "DOS"].find(key => dict.get(key) !== undefined) : undefined;
-      return platform ? reader.get(dict as Dict, platform) : undefined;
-    };
-    const own = await pick(spec), file = typeof own === "string" ? pdfText(own).split(/[\\/]/).pop() : "";
-    if (name !== undefined && saveName(file || "unnamed") !== name) throw new Refusal("unreadable");
-    const stream = await pick(spec instanceof Dict ? await reader.get(spec, "EF") : undefined);
+    const spec = locator === undefined ? await documentSpecification(reader, id) : await pageSpecification(reader, locator);
+    if (name !== undefined && await specificationName(reader, spec) !== name) throw new Refusal("unreadable");
+    const stream = await platformValue(reader, spec instanceof Dict ? await reader.get(spec, "EF") : undefined);
     if (!(stream instanceof Stream)) throw new AttachmentError("This attachment has no content.");
 
     // Only what PDF writers do with attached files is read: the bytes as they are, or packed once with Flate.
@@ -188,14 +384,31 @@ export async function attachmentBytes(source: Uint8Array, id: string, { name = u
 
 type ReadingWorker = Pick<Worker, "postMessage" | "terminate" | "onmessage" | "onerror">;
 
-/**
- * `attachmentBytes` in a worker, so a PDF that takes long to read doesn't hold up the reader. `signal` abandons it, and
- * so does `patience` running out, counted from the call: `source` (the PDF's bytes, which pdf.js never hands over if
- * the document closes first) is part of the wait.
- */
-export function readAttachment(source: Promise<Uint8Array>, { id, name }: Pick<Attachment, "id" | "name">, signal: AbortSignal, patience = 30_000,
+function discoverPages(source: Promise<Uint8Array>, pages: (ObjectRef | null)[], signal: AbortSignal, limit: number) {
+  return inWorker<Omit<AttachmentScan, "state">>(source, { pages, limit }, signal);
+}
+
+export async function readAttachment(pdf: Source, { id, name, locator, page }: Pick<Attachment, "id" | "name" | "locator" | "page">,
+  signal: AbortSignal, patience = 30_000, start?: () => ReadingWorker) {
+  signal.throwIfAborted();
+  if (page !== undefined && !locator) throw new AttachmentError("This page attachment has no stable reference to save.");
+  const work = workFor(pdf);
+  // Stop the metadata worker synchronously before requesting another copy of the PDF.
+  work.discovery?.abort();
+  try {
+    work.saving = inWorker<Blob>(sourceBytes(pdf, work), { id, name, locator }, signal, patience, start);
+    return await work.saving;
+  } finally {
+    work.saving = undefined;
+  }
+}
+
+export type AttachmentRequest = { pages: (ObjectRef | null)[]; limit: number } | { id: string; name: string; locator?: PageLocator };
+
+// The worker's time budget includes waiting for the original bytes, which may never arrive if the document closes.
+function inWorker<T>(source: Promise<Uint8Array>, request: AttachmentRequest, signal: AbortSignal, patience = 30_000,
   start = (): ReadingWorker => new Worker(new URL("./attachments.worker.ts", import.meta.url), { type: "module" })) {
-  return new Promise<Blob>((resolve, reject) => {
+  return new Promise<T>((resolve, reject) => {
     if (signal.aborted) return reject(signal.reason);
     let worker: ReadingWorker | undefined, settled = false;
     const settle = (outcome: () => void) => {
@@ -213,11 +426,11 @@ export function readAttachment(source: Promise<Uint8Array>, { id, name }: Pick<A
     source.then(bytes => {
       if (settled) return;
       worker = start();
-      worker.onmessage = ({ data }: MessageEvent<{ file: Blob } | { error: string | null }>) => settle(() =>
-        "file" in data ? resolve(data.file) : reject(data.error ? new AttachmentError(data.error) : new Error("Couldn't read the attachment.")));
+      worker.onmessage = ({ data }: MessageEvent<{ result: T } | { error: string | null }>) => settle(() =>
+        "result" in data ? resolve(data.result) : reject(data.error ? new AttachmentError(data.error) : new Error("Couldn't read the attachment.")));
       worker.onerror = failed;
-      worker.postMessage({ source: bytes, id, name }, [bytes.buffer as ArrayBuffer]);
-    }, failed);
+      worker.postMessage({ source: bytes, ...request }, [bytes.buffer as ArrayBuffer]);
+    }).catch(failed);
   });
 }
 
