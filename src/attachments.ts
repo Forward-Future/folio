@@ -42,7 +42,7 @@ function validAttachmentRef(ref: ObjectRef | null | undefined): ref is ObjectRef
   return !!ref && Number.isSafeInteger(ref.num) && ref.num > 0 && Number.isSafeInteger(ref.gen) && ref.gen >= 0 && ref.gen <= 65535;
 }
 
-export type AttachmentReady = { onePageRendered: Promise<unknown>; pagesPromise: Promise<unknown> };
+export type AttachmentReady = { onePageRendered: Promise<unknown>; pagesPromise: Promise<unknown>; skipPageScan?: boolean };
 export type AttachmentScan = { files: Attachment[]; more: boolean; partial: boolean; state: "pending" | "scanning" | "complete" | "partial" | "truncated" };
 
 type Source = Pick<PDFDocumentProxy, "getData">;
@@ -90,6 +90,8 @@ export async function scanAttachments(pdf: Pick<PDFDocumentProxy, "getAttachment
     if (stop.aborted) return;
     clearTimeout(timer); // Waiting for the viewer to paint a hidden tab is not scan work.
     if (more) return report("truncated");
+    // The page reader cannot open encrypted PDFs, but PDF.js can still list document attachments.
+    if (ready?.skipPageScan) return report(partial ? "partial" : "complete");
     report("pending");
     const canScan = await rendered;
     if (stop.aborted) return;

@@ -97,6 +97,30 @@ describe("page attachment discovery", () => {
       expect(states.at(-1)).toMatchObject({ state: "partial", files: [{ id: "doc" }], partial: true });
     }
   });
+  it.each(["listed", "empty", "failed", "unrendered", "overflow"])("only lists document attachments for protected PDFs (%s)", async outcome => {
+    const pdf = scanPdf(), discover = discovery(), states: AttachmentScan[] = [], render = deferred<void>();
+    if (outcome === "empty") pdf.getAttachments.mockResolvedValue(new Map());
+    if (outcome === "failed") pdf.getAttachments.mockRejectedValue(Error());
+    const ready = { ...readyToScan(), skipPageScan: true };
+    if (outcome === "unrendered") ready.onePageRendered = render.promise;
+    const limit = outcome === "overflow" ? 0 : 5;
+    let settled = false;
+    const done = scanAttachments(scanStub(pdf), ready, new AbortController().signal, s => states.push(s), limit, discover)
+      .then(() => { settled = true; });
+    try {
+      await flushScan();
+      expect(settled).toBe(true);
+    } finally { render.resolve(); await done; }
+    expect(pdf.getAttachments).toHaveBeenCalledTimes(1);
+    expect(pdf.getPage).not.toHaveBeenCalled();
+    expect(pdf.getData).not.toHaveBeenCalled();
+    expect(discover).not.toHaveBeenCalled();
+    expect(states).toMatchObject([{
+      state: outcome === "failed" ? "partial" : outcome === "overflow" ? "truncated" : "complete",
+      files: outcome === "listed" || outcome === "unrendered" ? [{ id: "doc" }] : [],
+      more: outcome === "overflow", partial: outcome === "failed",
+    }]);
+  });
   it("retains observed failures alongside later page rows and truncation", async () => {
     const pdf = scanPdf(), discover = discovery(), states: AttachmentScan[] = [];
     pdf.getAttachments.mockRejectedValue(Error()); pdf.getPage.mockRejectedValueOnce(Error());

@@ -582,7 +582,7 @@ export default function App({ tabs, tabKey, upgradeNotes }: { tabs: DocumentTabs
         setAiContext(null);
         viewer.setDocument(pdf);
         // The viewer replaces both promises when a different PDF opens.
-        next.attachmentReady = { onePageRendered: viewer.onePageRendered, pagesPromise: viewer.pagesPromise };
+        next.attachmentReady = { onePageRendered: viewer.onePageRendered, pagesPromise: viewer.pagesPromise, skipPageScan: encrypted };
         setSidebarTab(tab => tab === "files" ? "pages" : tab);
         unattached = undefined;
         linkRef.current!.setDocument(pdf, null);

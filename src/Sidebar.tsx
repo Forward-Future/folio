@@ -196,8 +196,8 @@ export function Sidebar({ pdf, attachmentReady, page, rotation, onSelectPage, on
           <Icon name="bookmark" size={13} /> Bookmarked
         </button>
       )}
-      {tab === "pages" && !files.length && scan.state === "partial" && (
-        <div className="attachment-description" role="status">Some files could not be listed.</div>
+      {tab === "pages" && !files.length && scan.state === "partial" && !attachmentReady?.skipPageScan && (
+        <div className="attachment-description attachment-notice" role="status">Some attached files could not be listed.</div>
       )}
       <div className="sidebar-scroll">
         {tab === "notes" ? (

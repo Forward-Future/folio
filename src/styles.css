@@ -594,6 +594,9 @@ kbd {
   color: var(--text-3);
   font-size: 11.5px;
 }
+.attachment-notice {
+  padding: 10px 14px;
+}
 .empty-outline {
   display: flex;
   flex-direction: column;
