@@ -294,3 +294,13 @@ function find(bytes: Uint8Array, word: string) {
   if (at < 0) throw new Error(`No ${word}`);
   return at ? at + 1 : 0;
 }
+
+it("reads page annotations, indirect Annots and file specifications from packed objects", async () => {
+  const { 4: spec, ...objects } = withAttachment();
+  const pdf = await packedPdf({ ...objects,
+    3: "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots 8 0 R >>",
+  }, { 4: spec as string, 7: "<< /Type /Annot /Subtype /FileAttachment /FS 4 0 R >>", 8: "[7 0 R]" });
+  const locator = { page: 1, pageRef: { num: 3, gen: 0 }, annotRef: { num: 7, gen: 0 } };
+  expect(await (await attachmentBytes(pdf, "unused", { locator, name: "a.txt" })).text()).toBe("hello\n");
+  await expect(attachmentBytes(pdf, "a.txt", { locator: { ...locator, annotRef: { num: 7, gen: 1 } } })).rejects.toThrow("can't save");
+});

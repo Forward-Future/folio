@@ -504,8 +504,9 @@ const DOC_ENCODING = new Map<number, number>([
   [0xa0, 0x20ac],
 ]);
 
-/** The text a PDF string stands for, as pdf.js reads it for an attachment's id (its stringToPDFString, escape sequences kept). */
-export function pdfText(string: string) {
+/** PDF.js keeps escape sequences for file names and IDs, but skips language tags in descriptive text. */
+export function pdfText(string: string, kind: "identifier" | "description" = "identifier") {
+  const text = (s: string) => kind === "description" ? s.replace(/\x1b[^\x1b]*(?:\x1b|$)/g, "") : s;
   if (string[0] >= "\xef") {
     let encoding: string | undefined;
     if (string.startsWith("\xfe\xff")) encoding = "utf-16be";
@@ -514,10 +515,11 @@ export function pdfText(string: string) {
     if (encoding && encoding !== "utf-8" && string.length % 2) string = string.slice(0, -1);
     if (encoding) {
       try {
-        return new TextDecoder(encoding, { fatal: true }).decode(Uint8Array.from(string, char => char.charCodeAt(0)));
+        return text(new TextDecoder(encoding, { fatal: true }).decode(Uint8Array.from(string, char => char.charCodeAt(0))));
       } catch { /* Not that encoding after all: read it as plain text. */ }
     }
   }
+  string = text(string);
   let read = "";
   for (let i = 0; i < string.length; i++) {
     const code = DOC_ENCODING.get(string.charCodeAt(i));
