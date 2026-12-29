@@ -320,12 +320,19 @@ function replaceText(m: WrappedPdfiumModule, page: number, target: EditTarget, t
   }
   if (!text) return;
   const size = (text.length + 1) * 2;
-  buffer(m, size, ptr => {
-    m.pdfium.stringToUTF16(text, ptr, size);
-    if (!m.FPDFText_SetText(obj, ptr)) throw new Error("Couldn't change this text.");
+  const setText = (value: string) => buffer(m, size, ptr => {
+    m.pdfium.stringToUTF16(value, ptr, size);
+    return m.FPDFText_SetText(obj, ptr);
   });
+  if (!setText(text)) throw new Error("Couldn't change this text.");
   // Subset fonts can silently substitute a missing glyph. Read back the changed object before accepting it.
-  if (objectText(m, page).get(obj)?.label !== text) throw new Error("This font can't display all of those characters.");
+  if (objectText(m, page).get(obj)?.label === text) return;
+  if (target.label.includes("\u00a0")) {
+    const withFontSpaces = text.replaceAll(" ", "\u00a0");
+    if (withFontSpaces !== text && setText(withFontSpaces)
+      && objectText(m, page).get(obj)?.label === withFontSpaces) return;
+  }
+  throw new Error("This font can't display all of those characters.");
 }
 
 self.onmessage = async ({ data }: MessageEvent<EditorRequest>) => {
